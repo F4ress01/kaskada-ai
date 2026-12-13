@@ -1,0 +1,6 @@
+{
+  "name": "Kaskada AI",
+  "description": "Wielo-modelowy czat AI (GPT, Claude, Gemini i modele darmowe) korzystający z własnych kluczy API użytkownika z przełączaniem modeli i automatyczną kaskadą.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

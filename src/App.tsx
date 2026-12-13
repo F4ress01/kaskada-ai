@@ -37,6 +37,7 @@ import {
   type AccountSettingsSection,
 } from "./components/AccountSettingsModal";
 import { GitHubManagerModal } from "./components/GitHubManagerModal";
+import { getStoredGitHubToken } from "./services/githubService";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { CascadePopover } from "./components/CascadePopover";
 import { extractLatestArtifact, MarkdownContent } from "./components/MarkdownContent";
@@ -198,6 +199,9 @@ export function App() {
   const [presetTitleDraft, setPresetTitleDraft] = useState("");
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
   const [githubModalOpen, setGithubModalOpen] = useState(false);
+  const [selectedGithubRepo, setSelectedGithubRepo] = useState<string>(
+    () => localStorage.getItem("kaskada_active_github_repo") || ""
+  );
   const [accountSettingsSection, setAccountSettingsSection] =
     useState<AccountSettingsSection>("account");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -561,6 +565,59 @@ export function App() {
     setAccountSettingsOpen(true);
   };
 
+  const buildEffectiveSystemPrompt = (basePrompt: string) => {
+    const token = getStoredGitHubToken();
+    if (!token) return basePrompt;
+
+    const repoHint = selectedGithubRepo
+      ? `Domyślne aktywne repozytorium GitHub użytkownika w tym czacie to: "${selectedGithubRepo}".`
+      : `Użytkownik ma połączone konto GitHub API. Jeśli wskaże repozytorium w wiadomości (np. "owner/repo" lub samo "repo"), użyj go.`;
+
+    const githubInstruction = `
+[NARZĘDZIA GITHUB - EDYCJA KODU, COMMITY, PR I GAŁĘZIE]
+${repoHint}
+Posiadasz uprawnienia do tworzenia commitów, dodawania nowych plików, edycji istniejących plików, tworzenia gałęzi (branches) oraz otwierania Pull Requestów (PR) w repozytorium użytkownika.
+Gdy użytkownik prosi o edycję kodu w repozytorium, dodanie commita lub utworzenie Pull Requesta:
+ZAWSZE wygeneruj blok o języku "github-action" w formacie JSON:
+
+Dla edycji pliku lub commita:
+\`\`\`github-action
+{
+  "action": "commit",
+  "repo": "${selectedGithubRepo || "owner/repo"}",
+  "path": "ścieżka/do/pliku.ext",
+  "content": "dokładna pełna nowa treść pliku po zmianach",
+  "message": "Zwięzły opis commita",
+  "branch": "main"
+}
+\`\`\`
+
+Dla utworzenia Pull Requesta:
+\`\`\`github-action
+{
+  "action": "pull_request",
+  "repo": "${selectedGithubRepo || "owner/repo"}",
+  "title": "Tytuł Pull Requesta",
+  "body": "Opis proponowanych zmian w PR",
+  "head": "nazwa-gałęzi-ze-zmianami",
+  "base": "main"
+}
+\`\`\`
+
+Dla utworzenia nowej gałęzi (branch):
+\`\`\`github-action
+{
+  "action": "create_branch",
+  "repo": "${selectedGithubRepo || "owner/repo"}",
+  "branch": "nowa-gałąź",
+  "fromBranch": "main"
+}
+\`\`\`
+Aplikacja Kaskada AI automatycznie wyświetli interaktywną kartę podglądu z przyciskiem do natychmiastowego wykonania tej akcji na GitHubie jednym kliknięciem.`;
+
+    return basePrompt ? `${basePrompt}\n${githubInstruction}` : githubInstruction.trim();
+  };
+
   const handleSelectThread = async (threadId: string) => {
     if (isBusy) return;
     setActiveThreadId(threadId);
@@ -908,7 +965,7 @@ export function App() {
         switchMode: forcedSwitchMode ?? switchMode,
         selectedModelId: forcedModelId !== undefined ? forcedModelId : selectedModelId,
         history: historyForApi,
-        systemPrompt,
+        systemPrompt: buildEffectiveSystemPrompt(systemPrompt),
         signal: controller.signal,
         onModelStart: (startedModel) => {
           const startedAt = Date.now();
@@ -1026,7 +1083,7 @@ export function App() {
             const result = await streamFromModel({
               model,
               history: historyForApi,
-              systemPrompt,
+              systemPrompt: buildEffectiveSystemPrompt(systemPrompt),
               keys,
               signal: controller.signal,
               onChunk: (partial) => {
@@ -1800,7 +1857,33 @@ export function App() {
           </div>
         )}
 
-        {attachmentNotice && <div className="attachment-error">{attachmentNotice}</div>}
+        {selectedGithubRepo && (
+          <div className="flex items-center justify-between px-3 py-1.5 bg-white/5 border-b border-[var(--border)] text-xs font-mono text-[var(--text-muted)]">
+            <div className="flex items-center gap-2 truncate">
+              <Github size={13} className="shrink-0 text-[var(--text)]" />
+              <span>Aktywne repo:</span>
+              <button
+                type="button"
+                onClick={() => setGithubModalOpen(true)}
+                className="font-medium text-[var(--text)] hover:underline truncate"
+                title="Kliknij, aby zmienić lub zarządzać plikami w tym repozytorium"
+              >
+                {selectedGithubRepo}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedGithubRepo("");
+                localStorage.removeItem("kaskada_active_github_repo");
+              }}
+              className="text-[var(--text-muted)] hover:text-white p-1 rounded hover:bg-white/10 transition"
+              title="Odłącz repozytorium od czatu"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
 
         <textarea
           ref={textareaRef}
@@ -1844,6 +1927,20 @@ export function App() {
             >
               <Paperclip size={13} />
               <span>Załącz</span>
+            </button>
+
+            <button
+              type="button"
+              className={`tool-btn ${selectedGithubRepo ? "is-lit" : ""}`}
+              onClick={() => setGithubModalOpen(true)}
+              title={
+                selectedGithubRepo
+                  ? `Aktywne repozytorium GitHub: ${selectedGithubRepo}. Kliknij, aby zmienić.`
+                  : "Menedżer GitHub: wybierz repozytorium do edycji lub twórz PR-y"
+              }
+            >
+              <Github size={13} />
+              <span>{selectedGithubRepo ? selectedGithubRepo.split("/").pop() : "GitHub"}</span>
             </button>
 
             <button
@@ -2188,15 +2285,15 @@ export function App() {
         <div className="sidebar-footer flex flex-col gap-2">
           <button
             type="button"
-            className="w-full py-2 px-3 rounded-xl bg-[#2b2d31]/50 hover:bg-[#2b2d31] text-gray-300 hover:text-white text-xs font-medium flex items-center gap-2.5 transition border border-[#2b2d31]"
+            className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-[var(--text-muted)] hover:text-[var(--text)] text-xs font-medium flex items-center gap-2.5 transition border border-[var(--border)]"
             onClick={() => setGithubModalOpen(true)}
           >
-            <div className="w-6 h-6 rounded-lg bg-purple-600/20 text-purple-400 flex items-center justify-center shrink-0">
+            <div className="w-6 h-6 rounded-lg bg-white/5 text-[var(--text)] flex items-center justify-center shrink-0 border border-white/5">
               <Github size={14} />
             </div>
             <div className="text-left flex-1 truncate">
-              <div className="font-medium text-white truncate">GitHub Repozytoria</div>
-              <div className="text-[10px] text-gray-400 truncate">Przeglądaj, edytuj i twórz repo</div>
+              <div className="font-medium text-[var(--text)] truncate">GitHub Repozytoria</div>
+              <div className="text-[10px] text-[var(--text-muted)] truncate">Przeglądaj, edytuj i twórz repo</div>
             </div>
           </button>
 
@@ -2506,7 +2603,10 @@ export function App() {
                                 </div>
                               </div>
                             ) : (
-                              <MarkdownContent content={msg.content} />
+                              <MarkdownContent
+                                content={msg.content}
+                                onOpenGithubModal={() => setGithubModalOpen(true)}
+                              />
                             )}
                           </div>
 
@@ -2594,6 +2694,7 @@ export function App() {
                                   <MarkdownContent
                                     content={entry.content}
                                     onOpenArtifact={(art) => setActiveArtifact(art)}
+                                    onOpenGithubModal={() => setGithubModalOpen(true)}
                                   />
                                 )}
                               </div>
@@ -2694,6 +2795,7 @@ export function App() {
                             <MarkdownContent
                               content={msg.content}
                               onOpenArtifact={(art) => setActiveArtifact(art)}
+                              onOpenGithubModal={() => setGithubModalOpen(true)}
                             />
                           </div>
                         )}
@@ -2843,6 +2945,34 @@ export function App() {
       <GitHubManagerModal
         isOpen={githubModalOpen}
         onClose={() => setGithubModalOpen(false)}
+        activeRepo={selectedGithubRepo}
+        onSelectActiveRepo={(repo) => {
+          setSelectedGithubRepo(repo);
+          localStorage.setItem("kaskada_active_github_repo", repo);
+        }}
+        onSendFileToChat={(repo, filePath, fileContent) => {
+          setSelectedGithubRepo(repo);
+          localStorage.setItem("kaskada_active_github_repo", repo);
+          setPrompt((prev) =>
+            prev
+              ? `${prev}\n\nEdytuj plik \`${filePath}\` w repozytorium ${repo}: `
+              : `Edytuj plik \`${filePath}\` w repozytorium ${repo}: `
+          );
+          if (fileContent) {
+            const ext = filePath.split(".").pop() || "txt";
+            const attachment: ChatAttachment = {
+              id: makeId(),
+              name: filePath.split("/").pop() || filePath,
+              mimeType: `text/${ext}`,
+              kind: "text",
+              size: fileContent.length,
+              textContent: fileContent,
+            };
+            setPendingAttachments((prev) => [...prev, attachment]);
+          }
+          setGithubModalOpen(false);
+          textareaRef.current?.focus();
+        }}
       />
     </div>
   );

@@ -1,6 +1,8 @@
 import { useState, Fragment } from "react";
 import { Play, Terminal, X, Check, Copy, PanelRightOpen, Loader2 } from "lucide-react";
 import type { ArtifactItem } from "../types";
+import { GitHubActionCard } from "./GitHubActionCard";
+import type { GitHubActionPayload } from "../services/githubService";
 
 declare global {
   interface Window {
@@ -64,16 +66,56 @@ export function extractLatestArtifact(text: string): ArtifactItem | null {
   return null;
 }
 
+export function tryParseGitHubAction(lang: string, code: string): GitHubActionPayload | null {
+  const l = lang.toLowerCase();
+  const isCandidate =
+    l === "github-action" ||
+    l === "github_action" ||
+    l === "github" ||
+    l === "gh" ||
+    l === "git" ||
+    l === "json";
+
+  if (!isCandidate) return null;
+
+  try {
+    const data = JSON.parse(code.trim());
+    if (
+      data &&
+      typeof data === "object" &&
+      typeof data.action === "string" &&
+      (typeof data.repo === "string" || typeof data.path === "string")
+    ) {
+      return data as GitHubActionPayload;
+    }
+  } catch {
+    // not JSON
+  }
+  return null;
+}
+
 interface CodeBlockProps {
   lang: string;
   code: string;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
+  onOpenGithubModal?: () => void;
 }
 
-function CodeBlock({ lang, code, onOpenArtifact }: CodeBlockProps) {
+function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<string | null>(null);
+
+  const githubAction = tryParseGitHubAction(lang, code);
+  if (githubAction) {
+    return (
+      <GitHubActionCard
+        payload={githubAction}
+        rawJson={code}
+        onOpenConnectModal={onOpenGithubModal}
+      />
+    );
+  }
 
   const l = lang.toLowerCase();
   const canRun = isRunnableLang(l);
@@ -434,9 +476,11 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): React.ReactNo
 export function MarkdownContent({
   content,
   onOpenArtifact,
+  onOpenGithubModal,
 }: {
   content: string;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
+  onOpenGithubModal?: () => void;
 }) {
   const blocks = content.split(/(```[\s\S]*?```)/g);
   return (
@@ -448,7 +492,13 @@ export function MarkdownContent({
           const lang = match ? match[1] : "kod";
           const code = (match ? match[2] : raw).trim();
           return (
-            <CodeBlock key={index} lang={lang} code={code} onOpenArtifact={onOpenArtifact} />
+            <CodeBlock
+              key={index}
+              lang={lang}
+              code={code}
+              onOpenArtifact={onOpenArtifact}
+              onOpenGithubModal={onOpenGithubModal}
+            />
           );
         }
 

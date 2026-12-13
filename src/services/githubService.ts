@@ -26,7 +26,8 @@ export type GitHubActionType =
   | "create_file"
   | "edit_file"
   | "pull_request"
-  | "create_branch";
+  | "create_branch"
+  | "read_file";
 
 export interface GitHubActionPayload {
   action: GitHubActionType;
@@ -48,6 +49,7 @@ export interface GitHubActionResult {
   url?: string;
   number?: number;
   sha?: string;
+  content?: string;
 }
 
 const GITHUB_API_BASE = "https://api.github.com";
@@ -440,7 +442,61 @@ export async function executeGitHubAction(
       };
     }
 
+    case "read_file": {
+      if (!actionPayload.path) {
+        throw new Error("Wymagana jest ścieżka do pliku (pole 'path').");
+      }
+      const branch = actionPayload.branch || "main";
+      const fileData = await getFileContent(token, owner, repo, actionPayload.path, branch);
+
+      return {
+        success: true,
+        message: `Pomyślnie odczytano plik ${actionPayload.path} (${fileData.content.length} znaków).`,
+        content: fileData.content,
+        sha: fileData.sha,
+        url: `https://github.com/${owner}/${repo}/blob/${branch}/${actionPayload.path}`,
+      };
+    }
+
     default:
       throw new Error(`Nieznana akcja GitHub: ${actionPayload.action}`);
   }
+}
+
+export async function fetchRepoTree(
+  token: string,
+  owner: string,
+  repo: string,
+  branch = "main"
+): Promise<string[]> {
+  try {
+    let targetBranch = branch;
+    let url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/git/trees/${encodeURIComponent(targetBranch)}?recursive=1`;
+    let res = await fetch(url, { headers: getHeaders(token) });
+
+    if (!res.ok) {
+      // Fallback: look up default branch
+      const repoRes = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}`, {
+        headers: getHeaders(token),
+      });
+      if (repoRes.ok) {
+        const repoData = await repoRes.json();
+        targetBranch = repoData.default_branch || "main";
+        url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/git/trees/${encodeURIComponent(targetBranch)}?recursive=1`;
+        res = await fetch(url, { headers: getHeaders(token) });
+      }
+    }
+
+    if (!res.ok) return [];
+
+    const data = await res.json();
+    if (Array.isArray(data.tree)) {
+      return (data.tree as { type: string; path: string }[])
+        .filter((item) => item.type === "blob")
+        .map((item) => item.path);
+    }
+  } catch {
+    // Ignore tree fetch failures
+  }
+  return [];
 }

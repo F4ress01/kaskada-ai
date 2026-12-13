@@ -75,6 +75,12 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
           label: "Nowa gałąź (Branch)",
           tagColor: "bg-amber-500/10 text-amber-400 border-amber-500/20",
         };
+      case "read_file":
+        return {
+          icon: <FileCode className="w-4 h-4 text-sky-400" />,
+          label: "Odczyt pliku z repozytorium",
+          tagColor: "bg-sky-500/10 text-sky-400 border-sky-500/20",
+        };
       default:
         return {
           icon: <Github className="w-4 h-4 text-gray-300" />,
@@ -150,6 +156,11 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
                   <Github className="w-3.5 h-3.5" />
                   <span>Połącz z GitHub</span>
                 </>
+              ) : payload.action === "read_file" ? (
+                <>
+                  <FileCode className="w-3.5 h-3.5" />
+                  <span>Wczytaj treść z GitHub</span>
+                </>
               ) : (
                 <>
                   <Play className="w-3.5 h-3.5 fill-current" />
@@ -186,6 +197,27 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
               <p className="font-medium">Błąd operacji GitHub:</p>
               <p className="opacity-90 mt-0.5">{error}</p>
             </div>
+          </div>
+        )}
+
+        {/* Fetched file content */}
+        {result?.content !== undefined && (
+          <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3">
+            <div className="flex items-center justify-between text-xs font-mono text-[var(--text-muted)] mb-2 pb-1 border-b border-[var(--border)]">
+              <span>Zawartość pliku ({result.content.length} znaków):</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(result.content || "");
+                }}
+                className="hover:text-white transition flex items-center gap-1"
+              >
+                <span>Kopiuj</span>
+              </button>
+            </div>
+            <pre className="text-xs font-mono text-[var(--text)] leading-relaxed max-h-72 overflow-y-auto">
+              <code>{result.content}</code>
+            </pre>
           </div>
         )}
 

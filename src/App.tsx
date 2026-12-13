@@ -37,7 +37,11 @@ import {
   type AccountSettingsSection,
 } from "./components/AccountSettingsModal";
 import { GitHubManagerModal } from "./components/GitHubManagerModal";
-import { getStoredGitHubToken } from "./services/githubService";
+import {
+  fetchRepoTree,
+  getFileContent,
+  getStoredGitHubToken,
+} from "./services/githubService";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { CascadePopover } from "./components/CascadePopover";
 import { extractLatestArtifact, MarkdownContent } from "./components/MarkdownContent";
@@ -202,6 +206,26 @@ export function App() {
   const [selectedGithubRepo, setSelectedGithubRepo] = useState<string>(
     () => localStorage.getItem("kaskada_active_github_repo") || ""
   );
+  const [repoFilesList, setRepoFilesList] = useState<string[]>([]);
+  const [repoFilesPickerOpen, setRepoFilesPickerOpen] = useState(false);
+  const [repoFilesFilter, setRepoFilesFilter] = useState("");
+  const [loadingRepoFile, setLoadingRepoFile] = useState(false);
+
+  useEffect(() => {
+    const token = getStoredGitHubToken();
+    if (token && selectedGithubRepo) {
+      const parts = selectedGithubRepo.split("/");
+      if (parts.length === 2) {
+        fetchRepoTree(token, parts[0], parts[1])
+          .then((tree) => {
+            if (tree.length > 0) setRepoFilesList(tree);
+          })
+          .catch(() => {});
+      }
+    } else {
+      setRepoFilesList([]);
+    }
+  }, [selectedGithubRepo]);
   const [accountSettingsSection, setAccountSettingsSection] =
     useState<AccountSettingsSection>("account");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -573,11 +597,17 @@ export function App() {
       ? `Domyślne aktywne repozytorium GitHub użytkownika w tym czacie to: "${selectedGithubRepo}".`
       : `Użytkownik ma połączone konto GitHub API. Jeśli wskaże repozytorium w wiadomości (np. "owner/repo" lub samo "repo"), użyj go.`;
 
+    const filesTreeHint =
+      selectedGithubRepo && repoFilesList.length > 0
+        ? `\nIstniejące pliki w repozytorium "${selectedGithubRepo}" (${repoFilesList.length} plików):\n${repoFilesList.slice(0, 80).map((f) => `- ${f}`).join("\n")}${repoFilesList.length > 80 ? `\n... oraz ${repoFilesList.length - 80} innych plików` : ""}\n`
+        : "";
+
     const githubInstruction = `
-[NARZĘDZIA GITHUB - EDYCJA KODU, COMMITY, PR I GAŁĘZIE]
+[NARZĘDZIA GITHUB - EDYCJA KODU, COMMITY, PR, GAŁĘZIE I ODCZYT PLIKÓW]
 ${repoHint}
-Posiadasz uprawnienia do tworzenia commitów, dodawania nowych plików, edycji istniejących plików, tworzenia gałęzi (branches) oraz otwierania Pull Requestów (PR) w repozytorium użytkownika.
-Gdy użytkownik prosi o edycję kodu w repozytorium, dodanie commita lub utworzenie Pull Requesta:
+${filesTreeHint}
+Posiadasz uprawnienia do tworzenia commitów, dodawania nowych plików, edycji istniejących plików, tworzenia gałęzi (branches), otwierania Pull Requestów (PR) oraz odczytu zawartości plików w repozytorium użytkownika.
+Gdy użytkownik prosi o edycję kodu w repozytorium, dodanie commita, odczyt pliku lub utworzenie Pull Requesta:
 ZAWSZE wygeneruj blok o języku "github-action" w formacie JSON:
 
 Dla edycji pliku lub commita:
@@ -586,9 +616,18 @@ Dla edycji pliku lub commita:
   "action": "commit",
   "repo": "${selectedGithubRepo || "owner/repo"}",
   "path": "ścieżka/do/pliku.ext",
-  "content": "dokładna pełna nowa treść pliku po zmianach",
+  "content": "dokładna pełna nowa treść pliku po Twoich zmianach",
   "message": "Zwięzły opis commita",
   "branch": "main"
+}
+\`\`\`
+
+Dla odczytania zawartości istniejącego pliku z repozytorium:
+\`\`\`github-action
+{
+  "action": "read_file",
+  "repo": "${selectedGithubRepo || "owner/repo"}",
+  "path": "ścieżka/do/pliku.ext"
 }
 \`\`\`
 
@@ -1870,18 +1909,92 @@ Aplikacja Kaskada AI automatycznie wyświetli interaktywną kartę podglądu z p
               >
                 {selectedGithubRepo}
               </button>
+              {repoFilesList.length > 0 && (
+                <span className="text-[10px] bg-white/5 px-1.5 py-0.5 rounded text-[var(--text-muted)]">
+                  {repoFilesList.length} plików
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedGithubRepo("");
-                localStorage.removeItem("kaskada_active_github_repo");
-              }}
-              className="text-[var(--text-muted)] hover:text-white p-1 rounded hover:bg-white/10 transition"
-              title="Odłącz repozytorium od czatu"
-            >
-              <X size={12} />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {repoFilesList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRepoFilesPickerOpen((v) => !v)}
+                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[var(--text)] text-[11px] font-medium transition"
+                  title="Wybierz plik z repozytorium, aby załączyć jego zawartość do czatu"
+                >
+                  {loadingRepoFile ? "Wczytywanie..." : "Załącz plik z repo"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedGithubRepo("");
+                  localStorage.removeItem("kaskada_active_github_repo");
+                  setRepoFilesList([]);
+                }}
+                className="text-[var(--text-muted)] hover:text-white p-1 rounded hover:bg-white/10 transition"
+                title="Odłącz repozytorium od czatu"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {repoFilesPickerOpen && repoFilesList.length > 0 && (
+          <div className="p-2 border-b border-[var(--border)] bg-[var(--bg-elevated)] max-h-52 flex flex-col gap-1.5">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                placeholder="Szukaj pliku w repozytorium (np. App.tsx, package.json)..."
+                value={repoFilesFilter}
+                onChange={(e) => setRepoFilesFilter(e.target.value)}
+                className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg pl-8 pr-2.5 py-1 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)] font-mono"
+              />
+            </div>
+            <div className="overflow-y-auto max-h-36 space-y-0.5 custom-scrollbar">
+              {repoFilesList
+                .filter((f) => f.toLowerCase().includes(repoFilesFilter.toLowerCase()))
+                .slice(0, 40)
+                .map((file) => (
+                  <button
+                    key={file}
+                    type="button"
+                    onClick={async () => {
+                      const token = getStoredGitHubToken();
+                      if (!token || !selectedGithubRepo) return;
+                      const parts = selectedGithubRepo.split("/");
+                      if (parts.length !== 2) return;
+                      setLoadingRepoFile(true);
+                      try {
+                        const res = await getFileContent(token, parts[0], parts[1], file);
+                        const ext = file.split(".").pop() || "txt";
+                        const attachment: ChatAttachment = {
+                          id: makeId(),
+                          name: file.split("/").pop() || file,
+                          mimeType: `text/${ext}`,
+                          kind: "text",
+                          size: res.content.length,
+                          textContent: res.content,
+                        };
+                        setPendingAttachments((prev) => [...prev, attachment]);
+                        setRepoFilesPickerOpen(false);
+                        setRepoFilesFilter("");
+                      } catch {
+                        // ignore
+                      } finally {
+                        setLoadingRepoFile(false);
+                      }
+                    }}
+                    className="w-full text-left px-2.5 py-1 rounded hover:bg-white/5 text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text)] truncate transition flex items-center gap-1.5"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+                    <span className="truncate">{file}</span>
+                  </button>
+                ))}
+            </div>
           </div>
         )}
 

@@ -3,58 +3,120 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   ArrowUp,
+  Check,
   ChevronDown,
-  KeyRound,
-  Moon,
+  Columns2,
+  Copy,
+  Download,
+  FileText,
+  Folder,
+  FolderPlus,
+  Paperclip,
   PanelLeft,
+  Pencil,
   Plus,
-  ScrollText,
+  RefreshCw,
+  Search,
   SlidersHorizontal,
   Square,
-  Sun,
   Trash2,
+  UserCog,
   X,
 } from "lucide-react";
+import {
+  AccountSettingsModal,
+  type AccountSettingsSection,
+} from "./components/AccountSettingsModal";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { CascadePopover } from "./components/CascadePopover";
-import { KeysModal } from "./components/KeysModal";
 import { extractLatestArtifact, MarkdownContent } from "./components/MarkdownContent";
+import { getProviderTone, ProviderLogo } from "./components/ProviderLogo";
+import {
+  auth,
+  formatFirebaseAuthError,
+  registerWithEmail,
+  requestAccountEmailChange,
+  resendVerificationEmail,
+  sendPasswordReset,
+  signInWithEmail,
+  signInWithGithubPopup,
+  signInWithGooglePopup,
+  signOutFirebase,
+  updateAuthProfileDetails,
+} from "./firebase";
 import {
   hasKeyForProvider,
   isModelReady,
   resolveActiveModel,
   runCascade,
 } from "./services/cascade";
-import { fetchOllamaLocalModels, fetchOpenRouterFreeModels } from "./services/providers";
+import {
+  deleteCloudGroup,
+  deleteCloudPreset,
+  deleteCloudThread,
+  loadCloudThreadMessages,
+  loadUserCloudData,
+  sanitizeFirestoreId,
+  saveCloudApiKeys,
+  saveCloudGroup,
+  saveCloudPreset,
+  saveCloudUserPreferences,
+  saveCloudUserProfileFields,
+  syncCloudThreadFull,
+  updateCloudThreadMeta,
+} from "./services/firebaseSync";
+import {
+  fetchOllamaLocalModels,
+  isAbortError,
+  streamFromModel,
+} from "./services/providers";
 import type {
   ApiHistoryItem,
   ApiKeys,
   ArtifactItem,
+  ChatAttachment,
   ChatMessage,
   ChatThread,
-  LogEntry,
+  ComparisonEntry,
   ModelConfig,
   ModelFamily,
   SwitchMode,
+  SystemPromptPreset,
+  ThreadGroup,
 } from "./types";
+import { formatBytes, parseUploadedFiles } from "./utils/attachments";
 import {
-  createDemoModels,
+  computeThreadCostSummary,
+  formatDuration,
+  formatMessageCostLabel,
+  formatUsdPln,
+} from "./utils/cost";
+import { downloadThreadMarkdown } from "./utils/exportMarkdown";
+import {
+  BUILT_IN_PRESETS,
   hasAnyConfiguredProvider,
-  loadDemoMode,
+  loadCompareModelIds,
+  loadCustomPresets,
+  loadGroups,
   loadKeys,
-  loadRealModels,
+  loadModels,
   loadSelectedModelId,
   loadSwitchMode,
   loadSystemPrompt,
   loadThreads,
-  saveDemoMode,
+  saveCompareModelIds,
+  saveCustomPresets,
+  saveGroups,
   saveKeys,
-  saveRealModels,
+  saveModels,
   saveSelectedModelId,
   saveSwitchMode,
   saveSystemPrompt,
@@ -67,70 +129,130 @@ function makeId(): string {
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function getGreeting(): string {
-  const h = new Date().getHours();
-  if (h < 5) return "Dobrej nocy";
-  if (h < 18) return "Dzień dobry";
-  return "Dobry wieczór";
-}
-
-function BrandSpark({ size = 24 }: { size?: number }) {
+function StudioMark({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 2L14.2 8.4L20.6 6.2L16.3 11.4L22 14.5L15.4 15.2L17.4 21.5L12 17L6.6 21.5L8.6 15.2L2 14.5L7.7 11.4L3.4 6.2L9.8 8.4L12 2Z"
+      <rect x="2.5" y="2.5" width="8" height="8" rx="2.2" fill="var(--accent)" />
+      <rect
+        x="13.5"
+        y="2.5"
+        width="8"
+        height="8"
+        rx="2.2"
         fill="var(--accent)"
+        fillOpacity="0.45"
       />
+      <rect
+        x="2.5"
+        y="13.5"
+        width="8"
+        height="8"
+        rx="2.2"
+        fill="var(--accent)"
+        fillOpacity="0.45"
+      />
+      <rect x="13.5" y="13.5" width="8" height="8" rx="2.2" fill="var(--accent)" />
     </svg>
   );
 }
 
 const STARTER_PROMPTS = [
-  "Stwórz interaktywny przycisk w HTML",
-  "Porównaj działanie async/await i Promises w TypeScript",
-  "Napisz plan nauki programowania na 4 tygodnie",
+  "Porównaj w tabeli React, Vue i Svelte pod kątem wydajności",
+  "Napisz interaktywny konwerter jednostek w HTML z podglądem",
+  "Wyjaśnij różnicę między async/await a Promises w TypeScript",
 ];
 
 const QUICK_FAMILIES: ModelFamily[] = ["GPT", "Claude", "Gemini"];
+
+const PROVIDER_CARDS: Array<{
+  family: ModelFamily;
+  providerName: string;
+  modelsHint: string;
+}> = [
+  { family: "GPT", providerName: "OpenAI", modelsHint: "GPT-4.1 · GPT-4o · o4-mini" },
+  { family: "Claude", providerName: "Anthropic", modelsHint: "Claude Sonnet 4 · 3.7 · Haiku" },
+  { family: "Gemini", providerName: "Google", modelsHint: "Gemini 4 Hydrogen · Neon · Lite" },
+];
 
 export function App() {
   const [theme, setTheme] = useState<"dark" | "light">(
     () => (localStorage.getItem("cascade_theme_v1") as "dark" | "light") || "dark"
   );
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [cascadeOpen, setCascadeOpen] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 900 : true
+  );
+  const [threadSearch, setThreadSearch] = useState("");
+  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>("__all__");
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [renamingState, setRenamingState] = useState<{
+    threadId: string;
+    source: "sidebar" | "topbar";
+  } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [systemPromptOpen, setSystemPromptOpen] = useState(false);
-  const [keysModalOpen, setKeysModalOpen] = useState(false);
+  const [presetTitleDraft, setPresetTitleDraft] = useState("");
+  const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
+  const [accountSettingsSection, setAccountSettingsSection] =
+    useState<AccountSettingsSection>("account");
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [retryMenuMsgId, setRetryMenuMsgId] = useState<string | null>(null);
+
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState("");
+
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareModelIds, setCompareModelIds] = useState<string[]>(() =>
+    loadCompareModelIds()
+  );
+
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState("");
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const [keys, setKeys] = useState<ApiKeys>(() => loadKeys());
-  const [demoMode, setDemoMode] = useState<boolean>(() => loadDemoMode(loadKeys()));
-  const [realModels, setRealModels] = useState<ModelConfig[]>(() => loadRealModels());
-  const [demoModels, setDemoModels] = useState<ModelConfig[]>(() => createDemoModels());
+  const [models, setModels] = useState<ModelConfig[]>(() => loadModels());
   const [switchMode, setSwitchMode] = useState<SwitchMode>(() => loadSwitchMode());
   const [selectedModelId, setSelectedModelId] = useState<string | null>(() =>
     loadSelectedModelId()
   );
   const [systemPrompt, setSystemPrompt] = useState<string>(() => loadSystemPrompt());
+  const [groups, setGroups] = useState<ThreadGroup[]>(() => loadGroups());
+  const [customPresets, setCustomPresets] = useState<SystemPromptPreset[]>(() =>
+    loadCustomPresets()
+  );
   const [threads, setThreads] = useState<ChatThread[]>(() => loadThreads());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
     () => loadThreads()[0]?.id ?? null
   );
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
-  const [logs, setLogs] = useState<LogEntry[]>([
-    { id: makeId(), time: new Date().toLocaleTimeString("pl-PL"), text: "Gotowy do pracy." },
-  ]);
   const [prompt, setPrompt] = useState("");
   const [isBusy, setIsBusy] = useState(false);
-  const [sessionTokens, setSessionTokens] = useState(0);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  // Firebase Auth & User Profile state
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [accountNotice, setAccountNotice] = useState("");
+  const [profileName, setProfileName] = useState<string>(
+    () => localStorage.getItem("cascade_profile_name_v1") || "Użytkownik"
+  );
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>(
+    () => localStorage.getItem("cascade_profile_photo_v1") || ""
+  );
+  const [loadingThreadMessagesId, setLoadingThreadMessagesId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  const activeList = demoMode ? demoModels : realModels;
-  const setActiveList = demoMode ? setDemoModels : setRealModels;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const prefsSyncTimerRef = useRef<number | null>(null);
+  const threadsRef = useRef<ChatThread[]>(threads);
+  threadsRef.current = threads;
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) ?? null,
@@ -138,15 +260,167 @@ export function App() {
   );
   const messages = activeThread?.messages ?? [];
 
-  const currentModel = useMemo(
-    () => resolveActiveModel(activeList, keys, switchMode, selectedModelId),
-    [activeList, keys, switchMode, selectedModelId]
+  const readyModels = useMemo(
+    () => models.filter((m) => isModelReady(m, keys)),
+    [models, keys]
   );
 
-  const readyCount = useMemo(
-    () => activeList.filter((m) => isModelReady(m, keys)).length,
-    [activeList, keys]
+  const currentModel = useMemo(
+    () => resolveActiveModel(models, keys, switchMode, selectedModelId),
+    [models, keys, switchMode, selectedModelId]
   );
+
+  const allPresets = useMemo(
+    () => [...BUILT_IN_PRESETS, ...customPresets],
+    [customPresets]
+  );
+
+  const filteredThreads = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase();
+    return threads.filter((t) => {
+      if (selectedGroupFilter === "__ungrouped__" && t.groupId) return false;
+      if (
+        selectedGroupFilter !== "__all__" &&
+        selectedGroupFilter !== "__ungrouped__" &&
+        t.groupId !== selectedGroupFilter
+      ) {
+        return false;
+      }
+      if (q && !t.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [threads, threadSearch, selectedGroupFilter]);
+
+  const activeThreadCost = useMemo(
+    () => computeThreadCostSummary(messages, models),
+    [messages, models]
+  );
+
+  const configuredProvidersCount = useMemo(() => {
+    let count = 0;
+    if (keys.openai.trim().length > 4) count++;
+    if (keys.anthropic.trim().length > 4) count++;
+    if (keys.gemini.trim().length > 4) count++;
+    if (keys.groq.trim().length > 4) count++;
+    if (keys.openrouter.trim().length > 4) count++;
+    if (keys.nvidia.trim().length > 4) count++;
+    if (keys.mistral.trim().length > 4) count++;
+    if (keys.ollamaEnabled) count++;
+    return count;
+  }, [keys]);
+
+  // Keep valid compareModelIds (prefer up to 3 diverse families when uninitialized)
+  useEffect(() => {
+    const readyIds = new Set(readyModels.map((m) => m.id));
+    const kept = compareModelIds.filter((id) => readyIds.has(id)).slice(0, 3);
+    if (kept.length !== compareModelIds.length) {
+      setCompareModelIds(kept);
+      saveCompareModelIds(kept);
+    }
+    if (compareMode && kept.length < 2 && readyModels.length >= 2) {
+      const picks: string[] = [];
+      for (const fam of QUICK_FAMILIES) {
+        const found = readyModels.find((m) => m.family === fam && !picks.includes(m.id));
+        if (found) picks.push(found.id);
+      }
+      for (const m of readyModels) {
+        if (picks.length >= 3) break;
+        if (!picks.includes(m.id)) picks.push(m.id);
+      }
+      setCompareModelIds(picks.slice(0, 3));
+      saveCompareModelIds(picks.slice(0, 3));
+    }
+  }, [compareMode, readyModels, compareModelIds]);
+
+  const canCloudSync = Boolean(authReady && user && user.emailVerified);
+
+  const hydrateUserFromCloud = async (targetUser: User) => {
+    if (!targetUser.emailVerified) {
+      setProfileName((prev) => targetUser.displayName || prev || "Użytkownik");
+      if (targetUser.photoURL) {
+        setProfilePhotoUrl((prev) => prev || targetUser.photoURL || "");
+      }
+      setAccountNotice(
+        "Potwierdź adres e-mail linkiem z wiadomości, aby włączyć synchronizację w chmurze."
+      );
+      setLoadingThreadMessagesId(null);
+      return;
+    }
+
+    try {
+      setAuthBusy(true);
+      setAccountNotice("Synchronizuję konto...");
+      const cloud = await loadUserCloudData(targetUser, {
+        displayName: profileName,
+        photoUrl: profilePhotoUrl,
+        theme,
+        switchMode,
+        selectedModelId,
+        systemPrompt,
+        keys,
+      });
+
+      if (cloud.profile) {
+        setProfileName(cloud.profile.displayName || targetUser.displayName || "Użytkownik");
+        setProfilePhotoUrl(cloud.profile.photoUrl || targetUser.photoURL || "");
+        setTheme(cloud.profile.theme);
+        setSwitchMode(cloud.profile.switchMode);
+        setSelectedModelId(cloud.profile.selectedModelId);
+        setSystemPrompt(cloud.profile.systemPrompt);
+        saveSystemPrompt(cloud.profile.systemPrompt);
+      }
+      if (cloud.keys) {
+        setKeys(cloud.keys);
+        saveKeys(cloud.keys);
+      }
+      setGroups(cloud.groups);
+      saveGroups(cloud.groups);
+      setCustomPresets(cloud.presets);
+      saveCustomPresets(cloud.presets);
+
+      if (cloud.threads.length > 0) {
+        const firstId = cloud.threads[0].id;
+        setThreads(cloud.threads);
+        setActiveThreadId(firstId);
+        setLoadingThreadMessagesId(firstId);
+        const firstMsgs = await loadCloudThreadMessages(targetUser.uid, firstId);
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === firstId ? { ...t, messages: firstMsgs, messagesLoaded: true } : t
+          )
+        );
+        setLoadingThreadMessagesId(null);
+      } else {
+        setThreads([]);
+        setActiveThreadId(null);
+        setLoadingThreadMessagesId(null);
+      }
+      setAccountNotice("Zsynchronizowano z kontem.");
+    } catch (err) {
+      setAccountNotice(
+        err instanceof Error ? err.message : "Błąd synchronizacji z kontem."
+      );
+    } finally {
+      setAuthBusy(false);
+      setLoadingThreadMessagesId(null);
+    }
+  };
+
+  // Auth state listener & initial cloud hydration
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setAccountNotice("");
+        setLoadingThreadMessagesId(null);
+        return;
+      }
+      await hydrateUserFromCloud(nextUser);
+    });
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -154,12 +428,39 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (!demoMode) saveRealModels(realModels);
-  }, [realModels, demoMode]);
+    localStorage.setItem("cascade_profile_name_v1", profileName);
+  }, [profileName]);
 
   useEffect(() => {
-    saveThreads(threads);
-  }, [threads]);
+    try {
+      localStorage.setItem("cascade_profile_photo_v1", profilePhotoUrl);
+    } catch {
+      // ignore localStorage quota errors
+    }
+  }, [profilePhotoUrl]);
+
+  useEffect(() => {
+    saveModels(models);
+  }, [models]);
+
+  useEffect(() => {
+    if (!isBusy) {
+      saveThreads(threads);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      saveThreads(threads);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [threads, isBusy]);
+
+  useEffect(() => {
+    saveGroups(groups);
+  }, [groups]);
+
+  useEffect(() => {
+    saveCustomPresets(customPresets);
+  }, [customPresets]);
 
   useEffect(() => {
     saveSwitchMode(switchMode);
@@ -169,19 +470,50 @@ export function App() {
     saveSelectedModelId(selectedModelId);
   }, [selectedModelId]);
 
+  const lastMessage = messages[messages.length - 1];
+  const lastMessageStreamKey = lastMessage
+    ? `${lastMessage.id}:${lastMessage.content.length}:${
+        lastMessage.comparisons?.map((c) => c.content.length).join(",") ?? ""
+      }`
+    : "";
+
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, messages[messages.length - 1]?.content]);
+  }, [messages.length, activeThreadId]);
 
   useEffect(() => {
-    if (logsOpen) logEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [logs, logsOpen]);
+    const el = chatScrollRef.current;
+    if (!el || !lastMessageStreamKey) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 180) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [lastMessageStreamKey]);
 
-  const addLog = (text: string) => {
-    setLogs((prev) => [
-      ...prev.slice(-80),
-      { id: makeId(), time: new Date().toLocaleTimeString("pl-PL"), text },
-    ]);
+  useEffect(() => {
+    if (!isBusy) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [isBusy]);
+
+  const scheduleCloudPrefSync = (
+    partial: Partial<{
+      theme: "dark" | "light";
+      switchMode: SwitchMode;
+      selectedModelId: string;
+      systemPrompt: string;
+    }>
+  ) => {
+    if (!canCloudSync || !user) return;
+    if (prefsSyncTimerRef.current) {
+      window.clearTimeout(prefsSyncTimerRef.current);
+    }
+    prefsSyncTimerRef.current = window.setTimeout(() => {
+      void saveCloudUserPreferences(user.uid, partial).catch(() => {});
+    }, 800);
   };
 
   const updateThreadMessages = (
@@ -190,21 +522,96 @@ export function App() {
   ) => {
     setThreads((prev) =>
       prev.map((t) =>
-        t.id === threadId ? { ...t, updatedAt: Date.now(), messages: updater(t.messages) } : t
+        t.id === threadId
+          ? {
+              ...t,
+              updatedAt: Date.now(),
+              messagesLoaded: true,
+              messages: updater(t.messages),
+            }
+          : t
       )
     );
+  };
+
+  const syncThreadAfterTurn = async (
+    threadId: string,
+    removedMessageIds: string[] = []
+  ) => {
+    if (!canCloudSync || !user) return;
+    const latest = threadsRef.current.find((t) => t.id === threadId);
+    if (!latest) return;
+    const cleanedMessages = latest.messages.map((m) => ({ ...m, streaming: false }));
+    try {
+      await syncCloudThreadFull(
+        user.uid,
+        { ...latest, messages: cleanedMessages },
+        removedMessageIds
+      );
+    } catch {
+      // Errors surfaced via handleFirestoreError logs
+    }
+  };
+
+  const openAccountSettings = (section: AccountSettingsSection = "account") => {
+    setAccountSettingsSection(section);
+    setAccountSettingsOpen(true);
+  };
+
+  const handleSelectThread = async (threadId: string) => {
+    if (isBusy) return;
+    setActiveThreadId(threadId);
+    setActiveArtifact(null);
+    setRetryMenuMsgId(null);
+    setEditingMsgId(null);
+    setRenamingState(null);
+    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+      setSidebarOpen(false);
+    }
+
+    const target = threads.find((t) => t.id === threadId);
+    if (canCloudSync && user && target && !target.messagesLoaded) {
+      setLoadingThreadMessagesId(threadId);
+      try {
+        const loadedMsgs = await loadCloudThreadMessages(user.uid, threadId);
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === threadId
+              ? { ...t, messages: loadedMsgs, messagesLoaded: true }
+              : t
+          )
+        );
+      } finally {
+        setLoadingThreadMessagesId((prev) => (prev === threadId ? null : prev));
+      }
+    } else {
+      setLoadingThreadMessagesId(null);
+    }
   };
 
   const handleNewChat = () => {
     if (isBusy) return;
     setActiveThreadId(null);
+    setLoadingThreadMessagesId(null);
     setActiveArtifact(null);
-    setCascadeOpen(false);
+    setModelMenuOpen(false);
+    setRetryMenuMsgId(null);
+    setEditingMsgId(null);
+    setRenamingState(null);
+    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+      setSidebarOpen(false);
+    }
     textareaRef.current?.focus();
   };
 
   const handleDeleteThread = (threadId: string) => {
     if (isBusy && threadId === activeThreadId) return;
+    if (loadingThreadMessagesId === threadId) {
+      setLoadingThreadMessagesId(null);
+    }
+    if (renamingState?.threadId === threadId) {
+      setRenamingState(null);
+    }
     setThreads((prev) => {
       const filtered = prev.filter((t) => t.id !== threadId);
       if (activeThreadId === threadId) {
@@ -213,177 +620,172 @@ export function App() {
       }
       return filtered;
     });
+    if (canCloudSync && user) {
+      void deleteCloudThread(user.uid, threadId);
+    }
+  };
+
+  const startRenameThread = (thread: ChatThread, source: "sidebar" | "topbar") => {
+    setRenamingState({ threadId: thread.id, source });
+    setRenameDraft(thread.title);
+  };
+
+  const commitRenameThread = (threadId: string) => {
+    const trimmed = renameDraft.trim().slice(0, 200);
+    setRenamingState(null);
+    if (!trimmed) return;
+    const target = threadsRef.current.find((t) => t.id === threadId);
+    if (!target || target.title === trimmed) return;
+    const now = Date.now();
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadId ? { ...t, title: trimmed, updatedAt: now } : t
+      )
+    );
+    if (canCloudSync && user) {
+      void updateCloudThreadMeta(user.uid, threadId, {
+        title: trimmed,
+        groupId: target.groupId || "",
+        clientUpdatedAt: now,
+      });
+    }
+  };
+
+  const handleChangeThreadGroup = (threadId: string, groupId: string) => {
+    const now = Date.now();
+    const target = threadsRef.current.find((t) => t.id === threadId);
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, groupId, updatedAt: now } : t))
+    );
+    if (canCloudSync && user) {
+      void updateCloudThreadMeta(user.uid, threadId, {
+        title: target?.title || "Nowa rozmowa",
+        groupId,
+        clientUpdatedAt: now,
+      });
+    }
+  };
+
+  const handleCreateGroup = () => {
+    const name = newGroupName.trim().slice(0, 80);
+    if (!name) return;
+    const now = Date.now();
+    const group: ThreadGroup = {
+      id: sanitizeFirestoreId(makeId()),
+      name,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setGroups((prev) => [...prev, group].sort((a, b) => a.name.localeCompare(b.name, "pl")));
+    setSelectedGroupFilter(group.id);
+    setNewGroupName("");
+    setCreatingGroup(false);
+    if (canCloudSync && user) {
+      void saveCloudGroup(user.uid, group, true);
+    }
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    const affectedThreadIds = threads.filter((t) => t.groupId === groupId).map((t) => t.id);
+    setGroups((prev) => prev.filter((g) => g.id !== groupId));
+    setThreads((prev) =>
+      prev.map((t) => (t.groupId === groupId ? { ...t, groupId: "" } : t))
+    );
+    if (selectedGroupFilter === groupId) {
+      setSelectedGroupFilter("__all__");
+    }
+    if (canCloudSync && user) {
+      void deleteCloudGroup(user.uid, groupId, affectedThreadIds);
+    }
+  };
+
+  const handleSavePreset = () => {
+    const title = presetTitleDraft.trim().slice(0, 100);
+    const body = systemPrompt.trim().slice(0, 8000);
+    if (!title || !body) return;
+    const preset: SystemPromptPreset = {
+      id: sanitizeFirestoreId(makeId()),
+      title,
+      prompt: body,
+      updatedAt: Date.now(),
+    };
+    setCustomPresets((prev) => [preset, ...prev]);
+    setPresetTitleDraft("");
+    if (canCloudSync && user) {
+      void saveCloudPreset(user.uid, preset, true);
+    }
+  };
+
+  const handleDeletePreset = (presetId: string) => {
+    setCustomPresets((prev) => prev.filter((p) => p.id !== presetId));
+    if (canCloudSync && user) {
+      void deleteCloudPreset(user.uid, presetId);
+    }
+  };
+
+  const handleApplyPreset = (preset: SystemPromptPreset) => {
+    setSystemPrompt(preset.prompt);
+    saveSystemPrompt(preset.prompt);
+    scheduleCloudPrefSync({ systemPrompt: preset.prompt });
+  };
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId(null), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const handleSelectModel = (modelId: string) => {
-    const target = activeList.find((m) => m.id === modelId);
-    if (!target) return;
+    if (isBusy) return;
     setSelectedModelId(modelId);
     setSwitchMode("manual");
-    setCascadeOpen(false);
-    addLog(`Przełączono aktywny model na: ${target.name}.`);
+    setModelMenuOpen(false);
+    scheduleCloudPrefSync({ selectedModelId: modelId, switchMode: "manual" });
   };
 
   const handleQuickFamilySwitch = (family: ModelFamily) => {
-    const readyInFamily = activeList.find(
-      (m) => m.family === family && isModelReady(m, keys)
-    );
+    if (isBusy) return;
+    const readyInFamily = models.find((m) => m.family === family && isModelReady(m, keys));
     if (readyInFamily) {
       setSelectedModelId(readyInFamily.id);
       setSwitchMode("manual");
-      addLog(`Przełączono na ${readyInFamily.name}.`);
+      scheduleCloudPrefSync({ selectedModelId: readyInFamily.id, switchMode: "manual" });
       return;
     }
-    if (!demoMode) {
-      setKeysModalOpen(true);
-    } else {
-      setCascadeOpen(true);
-    }
-  };
-
-  const handleMoveModel = (modelId: string, direction: -1 | 1) => {
-    setActiveList((prev) => {
-      const index = prev.findIndex((m) => m.id === modelId);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
-  };
-
-  const handleToggleModel = (modelId: string) => {
-    setActiveList((prev) =>
-      prev.map((m) => (m.id === modelId ? { ...m, enabled: !m.enabled } : m))
-    );
+    openAccountSettings("keys");
   };
 
   const handleUnlockModel = (modelId: string) => {
-    setActiveList((prev) =>
-      prev.map((m) =>
-        m.id === modelId
-          ? {
-              ...m,
-              exhausted: false,
-              exhaustReason: "",
-              usedTokens: m.usedTokens >= m.tokenLimit ? 0 : m.usedTokens,
-            }
-          : m
-      )
+    setModels((prev) =>
+      prev.map((m) => (m.id === modelId ? { ...m, exhausted: false, exhaustReason: "" } : m))
     );
-  };
-
-  const handleChangeLimit = (modelId: string, limit: number) => {
-    setActiveList((prev) =>
-      prev.map((m) => {
-        if (m.id !== modelId) return m;
-        const exhausted = m.usedTokens >= limit;
-        return {
-          ...m,
-          tokenLimit: limit,
-          exhausted,
-          exhaustReason: exhausted ? "Przekroczono limit" : "",
-        };
-      })
-    );
-  };
-
-  const applyPreset = (limit: number) => {
-    setActiveList((prev) =>
-      prev.map((m) => ({
-        ...m,
-        tokenLimit: limit,
-        exhausted: m.usedTokens >= limit,
-        exhaustReason: m.usedTokens >= limit ? "Przekroczono limit" : "",
-      }))
-    );
-    addLog(`Ustawiono limit ${limit} tokenów na model.`);
-  };
-
-  const applyDefaults = () => {
-    setActiveList((prev) =>
-      prev.map((m) => ({
-        ...m,
-        tokenLimit: m.defaultLimit,
-        exhausted: m.usedTokens >= m.defaultLimit,
-        exhaustReason: m.usedTokens >= m.defaultLimit ? "Przekroczono limit" : "",
-      }))
-    );
-    addLog("Przywrócono domyślne limity tokenów.");
-  };
-
-  const handleResetQuotas = () => {
-    setActiveList((prev) =>
-      prev.map((m) => ({ ...m, usedTokens: 0, exhausted: false, exhaustReason: "" }))
-    );
-    if (activeThreadId) {
-      updateThreadMessages(activeThreadId, (prev) => [
-        ...prev,
-        {
-          id: makeId(),
-          kind: "system-switch",
-          content: "Liczniki tokenów zostały wyzerowane.",
-        },
-      ]);
-    }
-    addLog("Zresetowano zużycie tokenów.");
-  };
-
-  const handleToggleDemo = (checked: boolean) => {
-    setDemoMode(checked);
-    saveDemoMode(checked);
-    if (!checked && !hasAnyConfiguredProvider(keys)) {
-      setKeysModalOpen(true);
-    }
-    addLog(checked ? "Włączono Tryb Demo." : "Przełączono na własne klucze API.");
   };
 
   const handleSaveKeys = (newKeys: ApiKeys) => {
     setKeys(newKeys);
     saveKeys(newKeys);
+    if (canCloudSync && user) {
+      void saveCloudApiKeys(user.uid, newKeys);
+    }
     if (hasAnyConfiguredProvider(newKeys)) {
-      setDemoMode(false);
-      saveDemoMode(false);
-      const firstReady = realModels.find((m) => hasKeyForProvider(m.provider, newKeys) && m.enabled);
-      if (firstReady && (!selectedModelId || selectedModelId.startsWith("demo-"))) {
-        setSelectedModelId(firstReady.id);
+      const currentValid =
+        selectedModelId &&
+        models.some((m) => m.id === selectedModelId && hasKeyForProvider(m.provider, newKeys));
+      if (!currentValid) {
+        const firstReady = models.find(
+          (m) => hasKeyForProvider(m.provider, newKeys) && m.enabled
+        );
+        if (firstReady) {
+          setSelectedModelId(firstReady.id);
+          scheduleCloudPrefSync({ selectedModelId: firstReady.id });
+        }
       }
     }
-    setKeysModalOpen(false);
-    addLog("Zapisano konfigurację kluczy API.");
-  };
-
-  const handleSyncFree = async () => {
-    try {
-      addLog("Pobieranie listy :free z OpenRouter...");
-      const freeModels = await fetchOpenRouterFreeModels();
-      let added = 0;
-      setRealModels((prev) => {
-        const next = [...prev];
-        for (const fm of freeModels.slice(0, 6)) {
-          if (!next.some((m) => m.id === fm.id)) {
-            next.push({
-              id: fm.id,
-              name: fm.name || fm.id,
-              provider: "openrouter",
-              family: "Inne",
-              note: `Wykryto na żywo (kontekst ${(fm.context_length ?? 0).toLocaleString("pl-PL")})`,
-              defaultLimit: 40_000,
-              tokenLimit: 40_000,
-              usedTokens: 0,
-              exhausted: false,
-              exhaustReason: "",
-              enabled: true,
-            });
-            added++;
-          }
-        }
-        return next;
-      });
-      addLog(`OpenRouter: wykryto ${freeModels.length} modeli :free (dodano ${added}).`);
-    } catch (err) {
-      addLog(`Błąd OpenRouter: ${err instanceof Error ? err.message : "Błąd"}`);
-    }
+    setAccountSettingsOpen(false);
   };
 
   const handleDetectOllama = async () => {
@@ -393,121 +795,143 @@ export function App() {
         "Ollama działa, ale nie ma jeszcze pobranych modeli (użyj np. ollama pull qwen3)."
       );
     }
-    setRealModels((prev) => {
-      const withoutDefaultOllama = prev.filter((m) => m.provider !== "ollama");
+    setModels((prev) => {
+      const withoutOllama = prev.filter((m) => m.provider !== "ollama");
       const detected: ModelConfig[] = installed.map((name) => ({
         id: name,
         name: `Ollama: ${name}`,
         provider: "ollama",
         family: "Inne",
-        note: "Lokalny model — 0 zł, bez limitów dziennych",
-        defaultLimit: 999_999,
-        tokenLimit: 999_999,
+        note: "Model lokalny",
         usedTokens: 0,
+        unknownTokenResponses: 0,
         exhausted: false,
         exhaustReason: "",
         enabled: true,
+        isFree: true,
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
       }));
-      return [...withoutDefaultOllama, ...detected];
+      return [...withoutOllama, ...detected];
     });
-    addLog(`Ollama: wykryto lokalne modele (${installed.join(", ")}).`);
   };
 
-  const sendText = async (rawText: string) => {
-    if (isBusy) return;
-    const text = rawText.trim();
-    if (!text) return;
+  const handleFilesAdded = async (files: FileList | File[]) => {
+    setAttachmentNotice("");
+    const { attachments, errors } = await parseUploadedFiles(files, pendingAttachments.length);
+    if (attachments.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...attachments]);
+    }
+    if (errors.length > 0) {
+      setAttachmentNotice(errors[0]);
+    }
+  };
 
-    const userMsg: ChatMessage = { id: makeId(), kind: "user", content: text };
-    const assistantMsgId = makeId();
-    const assistantPlaceholder: ChatMessage = {
-      id: assistantMsgId,
-      kind: "assistant",
-      content: "",
-      streaming: true,
-    };
-
-    const targetThreadId = activeThreadId ?? makeId();
-    const existingMessages = activeThread?.messages ?? [];
-
-    if (!currentModel) {
-      const errMsg: ChatMessage = {
-        id: makeId(),
-        kind: "system-error",
-        content: "Brak aktywnych modeli. Wybierz model lub dodaj klucz API w ustawieniach.",
-      };
-      if (!activeThreadId) {
-        setThreads((prev) => [
-          {
-            id: targetThreadId,
-            title: text.slice(0, 42) + (text.length > 42 ? "…" : ""),
-            updatedAt: Date.now(),
-            messages: [userMsg, errMsg],
-          },
-          ...prev,
-        ]);
-        setActiveThreadId(targetThreadId);
-      } else {
-        updateThreadMessages(targetThreadId, (prev) => [...prev, userMsg, errMsg]);
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imageFiles: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
       }
-      return;
     }
-
-    const historyForApi: ApiHistoryItem[] = [
-      ...existingMessages
-        .filter(
-          (m): m is ChatMessage & { kind: "user" | "assistant" } =>
-            m.kind === "user" || m.kind === "assistant"
-        )
-        .map((m) => ({ role: m.kind, content: m.content })),
-      { role: "user", content: text },
-    ];
-
-    if (!activeThreadId) {
-      const title = text.slice(0, 42) + (text.length > 42 ? "…" : "");
-      setThreads((prev) => [
-        {
-          id: targetThreadId,
-          title,
-          updatedAt: Date.now(),
-          messages: [userMsg, assistantPlaceholder],
-        },
-        ...prev,
-      ]);
-      setActiveThreadId(targetThreadId);
-    } else {
-      updateThreadMessages(targetThreadId, (prev) => [...prev, userMsg, assistantPlaceholder]);
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleFilesAdded(imageFiles);
     }
+  };
 
-    setPrompt("");
-    setCascadeOpen(false);
-    if (textareaRef.current) textareaRef.current.style.height = "auto";
+  const handleDrop = (e: DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      void handleFilesAdded(e.dataTransfer.files);
+    }
+  };
 
+  const buildApiHistoryFromMessages = (list: ChatMessage[]): ApiHistoryItem[] => {
+    const result: ApiHistoryItem[] = [];
+    for (const m of list) {
+      if (m.kind === "user") {
+        result.push({
+          role: "user",
+          content: m.content,
+          attachments: m.attachments,
+        });
+      } else if (m.kind === "assistant" && m.content.trim()) {
+        result.push({
+          role: "assistant",
+          content: m.content,
+        });
+      } else if (m.kind === "assistant-compare" && m.comparisons?.length) {
+        const chosen =
+          m.comparisons.find((c) => c.id === m.selectedCompareId && !c.error) ||
+          m.comparisons.find((c) => !c.error && c.content.trim());
+        if (chosen) {
+          result.push({
+            role: "assistant",
+            content: chosen.content,
+          });
+        }
+      }
+    }
+    return result;
+  };
+
+  const executeSingleResponse = async ({
+    threadId,
+    assistantMsgId,
+    historyForApi,
+    forcedModelId,
+    forcedSwitchMode,
+    removedMessageIds = [],
+  }: {
+    threadId: string;
+    assistantMsgId: string;
+    historyForApi: ApiHistoryItem[];
+    forcedModelId?: string | null;
+    forcedSwitchMode?: SwitchMode;
+    removedMessageIds?: string[];
+  }) => {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsBusy(true);
 
     try {
       await runCascade({
-        list: activeList,
+        list: models,
         keys,
-        switchMode,
-        selectedModelId,
+        switchMode: forcedSwitchMode ?? switchMode,
+        selectedModelId: forcedModelId !== undefined ? forcedModelId : selectedModelId,
         history: historyForApi,
         systemPrompt,
         signal: controller.signal,
-        onModelStart: () => {
-          updateThreadMessages(targetThreadId, (prev) =>
-            prev.map((m) => (m.id === assistantMsgId ? { ...m, content: "", streaming: true } : m))
+        onModelStart: (startedModel) => {
+          const startedAt = Date.now();
+          setNowTick(startedAt);
+          updateThreadMessages(threadId, (prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: "",
+                    streaming: true,
+                    streamingModelName: startedModel.name,
+                    streamingProvider: startedModel.provider,
+                    streamingStartedAt: startedAt,
+                  }
+                : m
+            )
           );
         },
         onChunk: (partial) => {
-          updateThreadMessages(targetThreadId, (prev) =>
+          updateThreadMessages(threadId, (prev) =>
             prev.map((m) => (m.id === assistantMsgId ? { ...m, content: partial } : m))
           );
         },
-        onSuccess: ({ model, tierNumber, reply, tokens, ms }) => {
-          updateThreadMessages(targetThreadId, (prev) =>
+        onSuccess: ({ model, reply, tokens, inputTokens, outputTokens, ms }) => {
+          updateThreadMessages(threadId, (prev) =>
             prev.map((m) =>
               m.id === assistantMsgId
                 ? {
@@ -517,20 +941,20 @@ export function App() {
                     meta: {
                       modelName: model.name,
                       provider: model.provider,
-                      tierNumber,
                       tokens,
+                      inputTokens,
+                      outputTokens,
                       ms,
                     },
                   }
                 : m
             )
           );
-          setSessionTokens((prev) => prev + tokens);
           const autoArtifact = extractLatestArtifact(reply);
           if (autoArtifact) setActiveArtifact(autoArtifact);
         },
-        onAborted: (partial, model, tierNumber) => {
-          updateThreadMessages(targetThreadId, (prev) =>
+        onAborted: (partial, model) => {
+          updateThreadMessages(threadId, (prev) =>
             prev.map((m) =>
               m.id === assistantMsgId
                 ? {
@@ -540,8 +964,9 @@ export function App() {
                     meta: {
                       modelName: `${model.name} (przerwano)`,
                       provider: model.provider,
-                      tierNumber,
-                      tokens: Math.ceil(partial.length / 4),
+                      tokens: null,
+                      inputTokens: null,
+                      outputTokens: null,
                       ms: 0,
                     },
                   }
@@ -550,26 +975,610 @@ export function App() {
           );
         },
         onSwitch: (notice) => {
-          updateThreadMessages(targetThreadId, (prev) => [
+          updateThreadMessages(threadId, (prev) => [
             ...prev,
             { id: makeId(), kind: "system-switch", content: notice },
           ]);
         },
         onError: (errMsg) => {
-          updateThreadMessages(targetThreadId, (prev) => [
+          updateThreadMessages(threadId, (prev) => [
             ...prev.filter((m) => m.id !== assistantMsgId),
             { id: makeId(), kind: "system-error", content: errMsg },
           ]);
         },
-        onLog: addLog,
         onModelsMutated: (updatedList) => {
-          setActiveList(updatedList);
+          setModels(updatedList);
         },
       });
     } finally {
       abortRef.current = null;
       setIsBusy(false);
+      await syncThreadAfterTurn(threadId, removedMessageIds);
       textareaRef.current?.focus();
+    }
+  };
+
+  const executeCompareResponse = async ({
+    threadId,
+    compareMsgId,
+    compareModels,
+    historyForApi,
+    removedMessageIds = [],
+  }: {
+    threadId: string;
+    compareMsgId: string;
+    compareModels: ModelConfig[];
+    historyForApi: ApiHistoryItem[];
+    removedMessageIds?: string[];
+  }) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsBusy(true);
+
+    try {
+      await Promise.all(
+        compareModels.map(async (model, idx) => {
+          const entryId = `cmp-${idx}-${sanitizeFirestoreId(model.id).slice(0, 24)}`;
+          try {
+            const result = await streamFromModel({
+              model,
+              history: historyForApi,
+              systemPrompt,
+              keys,
+              signal: controller.signal,
+              onChunk: (partial) => {
+                updateThreadMessages(threadId, (prev) =>
+                  prev.map((m) =>
+                    m.id === compareMsgId && m.comparisons
+                      ? {
+                          ...m,
+                          comparisons: m.comparisons.map((c) =>
+                            c.id === entryId ? { ...c, content: partial } : c
+                          ),
+                        }
+                      : m
+                  )
+                );
+              },
+            });
+
+            setModels((prev) =>
+              prev.map((m) =>
+                m.id === model.id
+                  ? {
+                      ...m,
+                      usedTokens:
+                        result.tokens !== null ? m.usedTokens + result.tokens : m.usedTokens,
+                      unknownTokenResponses:
+                        result.tokens === null
+                          ? m.unknownTokenResponses + 1
+                          : m.unknownTokenResponses,
+                    }
+                  : m
+              )
+            );
+
+            updateThreadMessages(threadId, (prev) =>
+              prev.map((m) =>
+                m.id === compareMsgId && m.comparisons
+                  ? {
+                      ...m,
+                      comparisons: m.comparisons.map((c) =>
+                        c.id === entryId
+                          ? {
+                              ...c,
+                              content: result.reply,
+                              streaming: false,
+                              meta: {
+                                modelName: model.name,
+                                provider: model.provider,
+                                tokens: result.tokens,
+                                inputTokens: result.inputTokens,
+                                outputTokens: result.outputTokens,
+                                ms: result.ms,
+                              },
+                            }
+                          : c
+                      ),
+                    }
+                  : m
+              )
+            );
+          } catch (err) {
+            const msg = isAbortError(err)
+              ? "(Generowanie zatrzymane)"
+              : err instanceof Error
+                ? err.message
+                : "Nieznany błąd";
+            updateThreadMessages(threadId, (prev) =>
+              prev.map((m) =>
+                m.id === compareMsgId && m.comparisons
+                  ? {
+                      ...m,
+                      comparisons: m.comparisons.map((c) =>
+                        c.id === entryId
+                          ? {
+                              ...c,
+                              streaming: false,
+                              error: isAbortError(err) ? undefined : msg,
+                              content: isAbortError(err) ? c.content || msg : c.content,
+                            }
+                          : c
+                      ),
+                    }
+                  : m
+              )
+            );
+          }
+        })
+      );
+    } finally {
+      abortRef.current = null;
+      setIsBusy(false);
+      await syncThreadAfterTurn(threadId, removedMessageIds);
+      textareaRef.current?.focus();
+    }
+  };
+
+  const sendText = async (rawText: string) => {
+    if (isBusy) return;
+    const text = rawText.trim();
+    const attachmentsToSend = [...pendingAttachments];
+    if (!text && attachmentsToSend.length === 0) return;
+
+    const selectedCompareModels = compareModelIds
+      .map((id) => readyModels.find((m) => m.id === id))
+      .filter((m): m is ModelConfig => Boolean(m));
+
+    if (compareMode) {
+      if (selectedCompareModels.length < 2) {
+        if (readyModels.length < 2) {
+          openAccountSettings("keys");
+        } else {
+          setAttachmentNotice("Wybierz co najmniej 2 modele do porównania.");
+        }
+        return;
+      }
+    } else if (!currentModel) {
+      openAccountSettings("keys");
+      return;
+    }
+
+    const userMsg: ChatMessage = {
+      id: makeId(),
+      kind: "user",
+      content: text || "(Wysłano załącznik)",
+      ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+    };
+
+    const targetThreadId = activeThreadId ?? makeId();
+    const existingMessages = activeThread?.messages ?? [];
+    const historyForApi: ApiHistoryItem[] = [
+      ...buildApiHistoryFromMessages(existingMessages),
+      {
+        role: "user",
+        content: userMsg.content,
+        attachments: attachmentsToSend,
+      },
+    ];
+
+    setPrompt("");
+    setPendingAttachments([]);
+    setAttachmentNotice("");
+    setModelMenuOpen(false);
+    setRetryMenuMsgId(null);
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+
+    if (compareMode) {
+      const compareMsgId = makeId();
+      const compareStartedAt = Date.now();
+      setNowTick(compareStartedAt);
+      const compareEntries: ComparisonEntry[] = selectedCompareModels.map((m, idx) => ({
+        id: `cmp-${idx}-${sanitizeFirestoreId(m.id).slice(0, 24)}`,
+        modelId: m.id,
+        modelName: m.name,
+        provider: m.provider,
+        content: "",
+        streaming: true,
+        startedAt: compareStartedAt,
+      }));
+      const comparePlaceholder: ChatMessage = {
+        id: compareMsgId,
+        kind: "assistant-compare",
+        content: "",
+        comparisons: compareEntries,
+        selectedCompareId: compareEntries[0]?.id,
+      };
+
+      if (!activeThreadId) {
+        const titleSource = text || attachmentsToSend[0]?.name || "Porównanie";
+        const title = titleSource.slice(0, 42) + (titleSource.length > 42 ? "…" : "");
+        const defaultGroup =
+          selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__"
+            ? selectedGroupFilter
+            : "";
+        setThreads((prev) => [
+          {
+            id: targetThreadId,
+            title,
+            groupId: defaultGroup,
+            updatedAt: Date.now(),
+            messagesLoaded: true,
+            messages: [userMsg, comparePlaceholder],
+          },
+          ...prev,
+        ]);
+        setActiveThreadId(targetThreadId);
+      } else {
+        updateThreadMessages(targetThreadId, (prev) => [
+          ...prev,
+          userMsg,
+          comparePlaceholder,
+        ]);
+      }
+
+      await executeCompareResponse({
+        threadId: targetThreadId,
+        compareMsgId,
+        compareModels: selectedCompareModels,
+        historyForApi,
+      });
+      return;
+    }
+
+    const assistantMsgId = makeId();
+    const initialStartedAt = Date.now();
+    setNowTick(initialStartedAt);
+    const assistantPlaceholder: ChatMessage = {
+      id: assistantMsgId,
+      kind: "assistant",
+      content: "",
+      streaming: true,
+      streamingModelName: currentModel?.name,
+      streamingProvider: currentModel?.provider,
+      streamingStartedAt: initialStartedAt,
+    };
+
+    if (!activeThreadId) {
+      const titleSource = text || attachmentsToSend[0]?.name || "Nowa rozmowa";
+      const title = titleSource.slice(0, 42) + (titleSource.length > 42 ? "…" : "");
+      const defaultGroup =
+        selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__"
+          ? selectedGroupFilter
+          : "";
+      setThreads((prev) => [
+        {
+          id: targetThreadId,
+          title,
+          groupId: defaultGroup,
+          updatedAt: Date.now(),
+          messagesLoaded: true,
+          messages: [userMsg, assistantPlaceholder],
+        },
+        ...prev,
+      ]);
+      setActiveThreadId(targetThreadId);
+    } else {
+      updateThreadMessages(targetThreadId, (prev) => [
+        ...prev,
+        userMsg,
+        assistantPlaceholder,
+      ]);
+    }
+
+    await executeSingleResponse({
+      threadId: targetThreadId,
+      assistantMsgId,
+      historyForApi,
+    });
+  };
+
+  const handleRetryWithModel = async (assistantMsgId: string, model: ModelConfig) => {
+    if (isBusy || !activeThread) return;
+    const msgIdx = activeThread.messages.findIndex((m) => m.id === assistantMsgId);
+    if (msgIdx < 0) return;
+
+    // Find preceding user message
+    let userIdx = msgIdx - 1;
+    while (userIdx >= 0 && activeThread.messages[userIdx].kind !== "user") {
+      userIdx--;
+    }
+    if (userIdx < 0) return;
+
+    const historySlice = activeThread.messages.slice(0, userIdx + 1);
+    const removedMessageIds = activeThread.messages
+      .slice(msgIdx + 1)
+      .map((m) => m.id);
+    const historyForApi = buildApiHistoryFromMessages(historySlice);
+
+    setRetryMenuMsgId(null);
+    const retryStartedAt = Date.now();
+    setNowTick(retryStartedAt);
+    updateThreadMessages(activeThread.id, (prev) => [
+      ...prev.slice(0, msgIdx),
+      {
+        id: assistantMsgId,
+        kind: "assistant",
+        content: "",
+        streaming: true,
+        streamingModelName: model.name,
+        streamingProvider: model.provider,
+        streamingStartedAt: retryStartedAt,
+      },
+    ]);
+
+    await executeSingleResponse({
+      threadId: activeThread.id,
+      assistantMsgId,
+      historyForApi,
+      forcedModelId: model.id,
+      forcedSwitchMode: "manual",
+      removedMessageIds,
+    });
+  };
+
+  const handleSaveEditedPrompt = async (userMsgId: string) => {
+    if (isBusy || !activeThread) return;
+    const trimmed = editingDraft.trim();
+    if (!trimmed) return;
+
+    const userIdx = activeThread.messages.findIndex((m) => m.id === userMsgId);
+    if (userIdx < 0) return;
+
+    const originalUserMsg = activeThread.messages[userIdx];
+    const updatedUserMsg: ChatMessage = {
+      ...originalUserMsg,
+      content: trimmed,
+    };
+    const priorMessages = activeThread.messages.slice(0, userIdx);
+    const removedMessageIds = activeThread.messages
+      .slice(userIdx + 1)
+      .map((m) => m.id);
+    const historyForApi = buildApiHistoryFromMessages([
+      ...priorMessages,
+      updatedUserMsg,
+    ]);
+
+    setEditingMsgId(null);
+    setEditingDraft("");
+
+    const selectedCompareModels = compareModelIds
+      .map((id) => readyModels.find((m) => m.id === id))
+      .filter((m): m is ModelConfig => Boolean(m));
+
+    if (compareMode && selectedCompareModels.length >= 2) {
+      const compareMsgId = makeId();
+      const compareStartedAt = Date.now();
+      setNowTick(compareStartedAt);
+      const compareEntries: ComparisonEntry[] = selectedCompareModels.map((m, idx) => ({
+        id: `cmp-${idx}-${sanitizeFirestoreId(m.id).slice(0, 24)}`,
+        modelId: m.id,
+        modelName: m.name,
+        provider: m.provider,
+        content: "",
+        streaming: true,
+        startedAt: compareStartedAt,
+      }));
+      const comparePlaceholder: ChatMessage = {
+        id: compareMsgId,
+        kind: "assistant-compare",
+        content: "",
+        comparisons: compareEntries,
+        selectedCompareId: compareEntries[0]?.id,
+      };
+      updateThreadMessages(activeThread.id, () => [
+        ...priorMessages,
+        updatedUserMsg,
+        comparePlaceholder,
+      ]);
+      await executeCompareResponse({
+        threadId: activeThread.id,
+        compareMsgId,
+        compareModels: selectedCompareModels,
+        historyForApi,
+        removedMessageIds,
+      });
+      return;
+    }
+
+    if (!currentModel) {
+      openAccountSettings("keys");
+      return;
+    }
+
+    const assistantMsgId = makeId();
+    const editStartedAt = Date.now();
+    setNowTick(editStartedAt);
+    updateThreadMessages(activeThread.id, () => [
+      ...priorMessages,
+      updatedUserMsg,
+      {
+        id: assistantMsgId,
+        kind: "assistant",
+        content: "",
+        streaming: true,
+        streamingModelName: currentModel.name,
+        streamingProvider: currentModel.provider,
+        streamingStartedAt: editStartedAt,
+      },
+    ]);
+
+    await executeSingleResponse({
+      threadId: activeThread.id,
+      assistantMsgId,
+      historyForApi,
+      removedMessageIds,
+    });
+  };
+
+  const handleSelectCompareWinner = (msgId: string, entryId: string) => {
+    if (!activeThread) return;
+    updateThreadMessages(activeThread.id, (prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, selectedCompareId: entryId } : m))
+    );
+    const targetMsg = activeThread.messages.find((m) => m.id === msgId);
+    const entry = targetMsg?.comparisons?.find((c) => c.id === entryId);
+    if (entry) {
+      setSelectedModelId(entry.modelId);
+      setSwitchMode("manual");
+      scheduleCloudPrefSync({ selectedModelId: entry.modelId, switchMode: "manual" });
+    }
+    setTimeout(() => {
+      void syncThreadAfterTurn(activeThread.id);
+    }, 50);
+  };
+
+  const handleToggleCompareModel = (modelId: string) => {
+    if (isBusy) return;
+    setCompareModelIds((prev) => {
+      let next: string[];
+      if (prev.includes(modelId)) {
+        next = prev.filter((id) => id !== modelId);
+      } else {
+        next = [...prev, modelId].slice(-3);
+      }
+      saveCompareModelIds(next);
+      return next;
+    });
+  };
+
+  const handleExportMarkdown = async () => {
+    if (!activeThread) return;
+    let threadToExport = activeThread;
+    if (canCloudSync && user && !activeThread.messagesLoaded) {
+      const msgs = await loadCloudThreadMessages(user.uid, activeThread.id);
+      threadToExport = { ...activeThread, messages: msgs, messagesLoaded: true };
+      setThreads((prev) =>
+        prev.map((t) => (t.id === activeThread.id ? threadToExport : t))
+      );
+    }
+    downloadThreadMarkdown(threadToExport, groups, models);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    setAccountNotice("");
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      setAccountNotice(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleGithubSignIn = async () => {
+    setAuthBusy(true);
+    setAccountNotice("");
+    try {
+      await signInWithGithubPopup();
+    } catch (err) {
+      setAccountNotice(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setAuthBusy(true);
+    setAccountNotice("");
+    try {
+      await signInWithEmail(email, password);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleEmailRegister = async (email: string, password: string, displayName: string) => {
+    setAuthBusy(true);
+    setAccountNotice("");
+    try {
+      await registerWithEmail(email, password, displayName);
+      if (displayName.trim()) {
+        setProfileName(displayName.trim().slice(0, 120));
+      }
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (email: string) => {
+    setAuthBusy(true);
+    try {
+      await sendPasswordReset(email);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setAuthBusy(true);
+    try {
+      await resendVerificationEmail();
+      setAccountNotice("Wysłano nowy link weryfikacyjny na Twój adres e-mail.");
+    } catch (err) {
+      setAccountNotice(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRefreshAuth = async () => {
+    if (!auth.currentUser) return;
+    setAuthBusy(true);
+    try {
+      await auth.currentUser.reload();
+      const refreshed = auth.currentUser;
+      setUser(refreshed ? ({ ...refreshed } as User) : null);
+      if (refreshed?.emailVerified) {
+        await hydrateUserFromCloud(refreshed);
+      } else {
+        setAccountNotice("Adres e-mail nadal oczekuje na kliknięcie linku weryfikacyjnego.");
+      }
+    } catch (err) {
+      setAccountNotice(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleUpdateProfile = async (displayName: string, photoUrl: string) => {
+    const cleanName = displayName.trim().slice(0, 120) || "Użytkownik";
+    setProfileName(cleanName);
+    setProfilePhotoUrl(photoUrl);
+
+    if (auth.currentUser) {
+      await updateAuthProfileDetails({
+        displayName: cleanName,
+        photoURL: photoUrl || null,
+      });
+      setUser({ ...auth.currentUser } as User);
+      if (canCloudSync && user) {
+        await saveCloudUserProfileFields(user.uid, {
+          displayName: cleanName,
+          photoUrl,
+        });
+      }
+    }
+  };
+
+  const handleChangeEmail = async (newEmail: string, currentPassword?: string) => {
+    await requestAccountEmailChange(newEmail, currentPassword);
+  };
+
+  const handleSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      await signOutFirebase();
+      setAccountNotice("");
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -585,91 +1594,238 @@ export function App() {
     }
   };
 
-  const activePctLeft = currentModel
-    ? Math.max(
-        0,
-        100 - Math.round((currentModel.usedTokens / Math.max(1, currentModel.tokenLimit)) * 100)
-      )
-    : 0;
+  const formatMessageTokens = (meta?: ChatMessage["meta"]): string => {
+    if (!meta) return "";
+    const { tokens, inputTokens, outputTokens } = meta;
+    if (typeof tokens !== "number" || !Number.isFinite(tokens)) {
+      return "Brak danych o tokenach od dostawcy";
+    }
+    if (
+      typeof inputTokens === "number" &&
+      Number.isFinite(inputTokens) &&
+      typeof outputTokens === "number" &&
+      Number.isFinite(outputTokens)
+    ) {
+      return `${tokens.toLocaleString("pl-PL")} tok (${inputTokens.toLocaleString("pl-PL")} wej. / ${outputTokens.toLocaleString("pl-PL")} wyj.)`;
+    }
+    return `${tokens.toLocaleString("pl-PL")} tok`;
+  };
 
   const composerElement = (
-    <div className="c-composer-wrap">
+    <div className="composer-wrap">
       <CascadePopover
-        open={cascadeOpen}
-        models={activeList}
+        open={modelMenuOpen && !isBusy}
+        disabled={isBusy}
+        models={models}
         keys={keys}
         currentModelId={currentModel?.id ?? null}
-        readyCount={readyCount}
         switchMode={switchMode}
-        onChangeSwitchMode={(mode) => {
-          setSwitchMode(mode);
-          addLog(
-            mode === "cascade"
-              ? "Tryb: Auto-kaskada między modelami."
-              : "Tryb: Ręczny wybór aktywnego modelu."
-          );
+        onChangeSwitchMode={(nextMode) => {
+          if (isBusy) return;
+          setSwitchMode(nextMode);
+          scheduleCloudPrefSync({ switchMode: nextMode });
         }}
         onSelectModel={handleSelectModel}
-        onClose={() => setCascadeOpen(false)}
-        onMove={handleMoveModel}
-        onToggle={handleToggleModel}
+        onClose={() => setModelMenuOpen(false)}
         onUnlock={handleUnlockModel}
-        onChangeLimit={handleChangeLimit}
-        onApplyPreset={applyPreset}
-        onApplyDefaults={applyDefaults}
-        onResetQuotas={handleResetQuotas}
-        onSyncFree={() => void handleSyncFree()}
         onOpenKeys={() => {
-          setCascadeOpen(false);
-          setKeysModalOpen(true);
+          setModelMenuOpen(false);
+          openAccountSettings("keys");
         }}
       />
 
       {systemPromptOpen && (
-        <div className="c-system-popover">
-          <div className="c-popover-head">
-            <strong>Instrukcja systemowa (System Prompt)</strong>
+        <div className="system-popover">
+          <div className="system-popover-head">
+            <strong>Instrukcja systemowa i szablony</strong>
             <button
               type="button"
-              className="c-icon-btn"
+              className="icon-btn"
               onClick={() => setSystemPromptOpen(false)}
               aria-label="Zamknij instrukcję systemową"
             >
               <X size={15} />
             </button>
           </div>
+
+          <div className="preset-chips-row" role="list" aria-label="Biblioteka instrukcji">
+            {allPresets.map((preset) => (
+              <div key={preset.id} className="preset-chip" role="listitem">
+                <button
+                  type="button"
+                  className={`preset-chip-btn ${
+                    systemPrompt.trim() === preset.prompt.trim() ? "is-active" : ""
+                  }`}
+                  onClick={() => handleApplyPreset(preset)}
+                  title={preset.prompt}
+                >
+                  {preset.title}
+                </button>
+                {!preset.isBuiltIn && (
+                  <button
+                    type="button"
+                    className="preset-chip-del"
+                    onClick={() => handleDeletePreset(preset.id)}
+                    aria-label={`Usuń szablon ${preset.title}`}
+                    title="Usuń szablon"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
           <textarea
             rows={3}
             value={systemPrompt}
             onChange={(e) => {
               setSystemPrompt(e.target.value);
               saveSystemPrompt(e.target.value);
+              scheduleCloudPrefSync({ systemPrompt: e.target.value });
             }}
-            placeholder="Np. Odpowiadaj zwięźle po polsku, używaj przykładów kodu..."
+            placeholder="Np. Odpowiadaj zwięźle po polsku..."
           />
+
+          <div className="preset-save-row">
+            <input
+              type="text"
+              value={presetTitleDraft}
+              onChange={(e) => setPresetTitleDraft(e.target.value)}
+              placeholder="Nazwa nowego szablonu..."
+              aria-label="Nazwa szablonu instrukcji"
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!presetTitleDraft.trim() || !systemPrompt.trim()}
+              onClick={handleSavePreset}
+            >
+              Zapisz szablon
+            </button>
+          </div>
         </div>
       )}
 
-      <form className="c-composer" onSubmit={handleSubmit}>
+      {compareMode && (
+        <div className="compare-bar">
+          <div className="compare-bar-head">
+            <span>Porównanie równoległe (wybierz 2–3 modele):</span>
+            <span className="font-mono tabular-nums compare-count">
+              {compareModelIds.length}/3
+            </span>
+          </div>
+          {readyModels.length < 2 ? (
+            <div className="compare-empty-hint">
+              Dodaj klucze API dla co najmniej dwóch modeli, aby porównywać odpowiedzi.
+            </div>
+          ) : (
+            <div className="compare-models-list">
+              {readyModels.map((m) => {
+                const selected = compareModelIds.includes(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={isBusy}
+                    className={`compare-model-btn ${selected ? "is-selected" : ""}`}
+                    onClick={() => handleToggleCompareModel(m.id)}
+                  >
+                    {selected && <Check size={12} />}
+                    <span>{m.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <form
+        className={`composer-box ${isDraggingOver ? "is-dragover" : ""}`}
+        onSubmit={handleSubmit}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingOver(true);
+        }}
+        onDragLeave={() => setIsDraggingOver(false)}
+        onDrop={handleDrop}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.ts,.tsx,.js,.jsx,.py,.json,.csv,.html,.css,.sql,.yml,.yaml,.xml,.log"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void handleFilesAdded(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+
+        {pendingAttachments.length > 0 && (
+          <div className="attachment-strip">
+            {pendingAttachments.map((att) => (
+              <div key={att.id} className="attachment-chip">
+                {att.kind === "image" && att.dataUrl ? (
+                  <img src={att.dataUrl} alt={att.name} className="attachment-thumb" />
+                ) : (
+                  <FileText size={14} className="attachment-icon" />
+                )}
+                <div className="attachment-chip-info">
+                  <span className="attachment-chip-name" title={att.name}>
+                    {att.name}
+                  </span>
+                  <span className="attachment-chip-size font-mono">
+                    {formatBytes(att.size)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="attachment-remove"
+                  onClick={() =>
+                    setPendingAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                  }
+                  aria-label={`Usuń załącznik ${att.name}`}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {attachmentNotice && <div className="attachment-error">{attachmentNotice}</div>}
+
         <textarea
           ref={textareaRef}
           rows={1}
           value={prompt}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           onChange={(e) => {
             setPrompt(e.target.value);
             e.target.style.height = "auto";
             e.target.style.height = `${Math.min(180, e.target.scrollHeight)}px`;
           }}
-          placeholder="Napisz wiadomość..."
+          placeholder={
+            compareMode
+              ? "Napisz prompt do równoległego porównania modeli..."
+              : currentModel
+                ? `Napisz do ${currentModel.name}...`
+                : "Dodaj klucz API, aby rozpocząć rozmowę..."
+          }
         />
-        <div className="c-composer-bar">
-          <div className="c-composer-left">
+
+        <div className="composer-toolbar">
+          <div className="composer-left">
             <button
               type="button"
-              className={`c-chip-btn ${systemPromptOpen || systemPrompt.trim() ? "is-lit" : ""}`}
+              className={`tool-btn ${systemPromptOpen || systemPrompt.trim() ? "is-lit" : ""}`}
               onClick={() => {
-                setCascadeOpen(false);
+                setModelMenuOpen(false);
                 setSystemPromptOpen((v) => !v);
               }}
             >
@@ -679,67 +1835,89 @@ export function App() {
 
             <button
               type="button"
-              className="c-chip-btn"
-              onClick={() => handleToggleDemo(!demoMode)}
-              title="Przełącz między trybem demonstracyjnym a własnymi kluczami API"
+              className={`tool-btn ${pendingAttachments.length > 0 ? "is-lit" : ""}`}
+              onClick={() => fileInputRef.current?.click()}
+              title="Załącz obraz lub plik tekstowy/kod"
             >
-              <span>{demoMode ? "Tryb Demo" : "Własne API"}</span>
+              <Paperclip size={13} />
+              <span>Załącz</span>
             </button>
-          </div>
-
-          <div className="c-composer-right">
-            <div className="c-family-switcher" role="group" aria-label="Szybkie przełączanie modelu">
-              {QUICK_FAMILIES.map((fam) => {
-                const isSelectedFamily = currentModel?.family === fam;
-                const hasReadyInFamily = activeList.some(
-                  (m) => m.family === fam && isModelReady(m, keys)
-                );
-                return (
-                  <button
-                    key={fam}
-                    type="button"
-                    className={`c-family-btn ${isSelectedFamily ? "is-active" : ""} ${
-                      !hasReadyInFamily ? "is-unconfigured" : ""
-                    }`}
-                    onClick={() => handleQuickFamilySwitch(fam)}
-                    title={
-                      hasReadyInFamily
-                        ? `Przełącz na ${fam}`
-                        : `Dodaj klucz API dla ${fam}`
-                    }
-                  >
-                    {fam}
-                  </button>
-                );
-              })}
-            </div>
 
             <button
               type="button"
-              className={`c-model-selector ${cascadeOpen ? "is-open" : ""}`}
+              disabled={isBusy}
+              className={`tool-btn ${compareMode ? "is-lit" : ""}`}
               onClick={() => {
-                setSystemPromptOpen(false);
-                setCascadeOpen((v) => !v);
+                if (!isBusy) setCompareMode((v) => !v);
               }}
-              title="Wybierz konkretny model lub skonfiguruj kaskadę"
+              title={
+                isBusy
+                  ? "Poczekaj na zakończenie odpowiedzi"
+                  : "Porównaj odpowiedzi 2–3 modeli obok siebie"
+              }
             >
-              <span className="c-model-selector-name">
-                {currentModel ? currentModel.name : "Brak modelu"}
-              </span>
-              {currentModel && (
-                <span className="c-model-selector-pct font-mono tabular-nums">
-                  {activePctLeft}%
-                </span>
-              )}
-              <ChevronDown size={14} />
+              <Columns2 size={13} />
+              <span>Porównaj</span>
             </button>
+          </div>
+
+          <div className="composer-right">
+            {!compareMode && (
+              <>
+                <div className="family-switcher" role="group" aria-label="Szybki wybór rodziny modeli">
+                  {QUICK_FAMILIES.map((fam) => {
+                    const isSelectedFamily = currentModel?.family === fam;
+                    const hasReadyInFamily = models.some(
+                      (m) => m.family === fam && isModelReady(m, keys)
+                    );
+                    return (
+                      <button
+                        key={fam}
+                        type="button"
+                        disabled={isBusy}
+                        className={`family-switch-btn ${isSelectedFamily ? "is-active" : ""} ${
+                          !hasReadyInFamily ? "is-unconfigured" : ""
+                        }`}
+                        onClick={() => handleQuickFamilySwitch(fam)}
+                        title={
+                          isBusy
+                            ? "Poczekaj na zakończenie odpowiedzi"
+                            : hasReadyInFamily
+                              ? `Przełącz na ${fam}`
+                              : `Dodaj klucz API dla ${fam}`
+                        }
+                      >
+                        {fam}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  className={`model-picker-btn ${modelMenuOpen ? "is-open" : ""}`}
+                  onClick={() => {
+                    if (isBusy) return;
+                    setSystemPromptOpen(false);
+                    setModelMenuOpen((v) => !v);
+                  }}
+                  title={isBusy ? "Poczekaj na zakończenie odpowiedzi" : undefined}
+                >
+                  <span className="model-picker-name">
+                    {currentModel ? currentModel.name : "Wybierz model"}
+                  </span>
+                  <ChevronDown size={14} />
+                </button>
+              </>
+            )}
 
             {isBusy ? (
               <button
                 type="button"
-                className="c-send-btn is-stop"
+                className="send-btn is-stop"
                 onClick={() => abortRef.current?.abort()}
-                title="Zatrzymaj generowanie"
+                title="Zatrzymaj"
                 aria-label="Zatrzymaj generowanie"
               >
                 <Square size={13} fill="currentColor" />
@@ -747,9 +1925,9 @@ export function App() {
             ) : (
               <button
                 type="submit"
-                className="c-send-btn"
-                disabled={!prompt.trim()}
-                title="Wyślij (Enter)"
+                className="send-btn"
+                disabled={!prompt.trim() && pendingAttachments.length === 0}
+                title="Wyślij"
                 aria-label="Wyślij wiadomość"
               >
                 <ArrowUp size={16} />
@@ -758,29 +1936,39 @@ export function App() {
           </div>
         </div>
       </form>
+
+      <div className="ai-disclaimer">AI może się mylić. Sprawdzaj ważne informacje.</div>
     </div>
   );
 
   return (
     <div
       className={[
-        "claude-shell",
+        "studio-shell",
         sidebarOpen ? "sidebar-open" : "sidebar-closed",
         activeArtifact ? "has-artifact" : "",
       ]
         .filter(Boolean)
         .join(" ")}
     >
-      {/* Lewy panel: Historia rozmów */}
-      <aside className="c-sidebar">
-        <div className="c-sidebar-top">
-          <div className="c-brand">
-            <BrandSpark size={18} />
+      {sidebarOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Lewa nawigacja */}
+      <aside className="sidebar">
+        <div className="sidebar-top">
+          <div className="brand">
+            <StudioMark size={18} />
             <span>Kaskada AI</span>
           </div>
           <button
             type="button"
-            className="c-icon-btn"
+            className="icon-btn"
             onClick={() => setSidebarOpen(false)}
             title="Zwiń panel"
             aria-label="Zwiń panel"
@@ -789,136 +1977,437 @@ export function App() {
           </button>
         </div>
 
-        <button type="button" className="c-new-chat-btn" onClick={handleNewChat}>
+        <button type="button" className="new-chat-btn" onClick={handleNewChat}>
           <Plus size={15} />
           <span>Nowy czat</span>
         </button>
 
-        <div className="c-threads-label">Ostatnie rozmowy</div>
-        <div className="c-threads-scroll">
-          {threads.length === 0 ? (
-            <div className="c-threads-empty">Brak zapisanych rozmów.</div>
-          ) : (
-            threads.map((thread) => (
-              <div
-                key={thread.id}
-                className={`c-thread-item ${thread.id === activeThreadId ? "is-active" : ""}`}
-                onClick={() => {
-                  if (!isBusy) {
-                    setActiveThreadId(thread.id);
-                    setActiveArtifact(null);
-                  }
-                }}
-              >
-                <span className="c-thread-title" title={thread.title}>
-                  {thread.title}
-                </span>
+        <div className="sidebar-search">
+          <Search size={13} />
+          <input
+            type="text"
+            value={threadSearch}
+            onChange={(e) => setThreadSearch(e.target.value)}
+            placeholder="Szukaj rozmów..."
+            aria-label="Szukaj rozmów"
+          />
+        </div>
+
+        {/* Grupy / foldery */}
+        <div className="groups-bar">
+          <div className="groups-bar-row">
+            <Folder size={13} className="groups-icon" />
+            <select
+              className="group-filter-select"
+              value={selectedGroupFilter}
+              onChange={(e) => setSelectedGroupFilter(e.target.value)}
+              aria-label="Filtruj rozmowy po grupie"
+            >
+              <option value="__all__">Wszystkie rozmowy</option>
+              <option value="__ungrouped__">Bez grupy</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="icon-btn-xs"
+              onClick={() => setCreatingGroup((v) => !v)}
+              title="Utwórz grupę"
+              aria-label="Utwórz grupę"
+            >
+              <FolderPlus size={13} />
+            </button>
+            {selectedGroupFilter !== "__all__" &&
+              selectedGroupFilter !== "__ungrouped__" && (
                 <button
                   type="button"
-                  className="c-thread-delete"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDeleteThread(thread.id);
-                  }}
-                  title="Usuń rozmowę"
-                  aria-label="Usuń rozmowę"
+                  className="icon-btn-xs is-danger"
+                  onClick={() => handleDeleteGroup(selectedGroupFilter)}
+                  title="Usuń wybraną grupę"
+                  aria-label="Usuń wybraną grupę"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={12} />
                 </button>
-              </div>
-            ))
+              )}
+          </div>
+
+          {creatingGroup && (
+            <div className="group-create-row">
+              <input
+                type="text"
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleCreateGroup();
+                  } else if (e.key === "Escape") {
+                    setCreatingGroup(false);
+                    setNewGroupName("");
+                  }
+                }}
+                placeholder="Nazwa grupy..."
+                autoFocus
+                aria-label="Nazwa nowej grupy"
+              />
+              <button
+                type="button"
+                className="icon-btn-xs"
+                onClick={handleCreateGroup}
+                aria-label="Zapisz grupę"
+              >
+                <Check size={13} />
+              </button>
+            </div>
           )}
         </div>
 
-        <div className="c-sidebar-footer">
-          <div className="c-footer-stats font-mono tabular-nums">
-            Sesja: {sessionTokens.toLocaleString("pl-PL")} tokenów
-          </div>
-          <div className="c-footer-actions">
-            <button
-              type="button"
-              className="c-footer-btn"
-              onClick={() => setKeysModalOpen(true)}
-            >
-              <KeyRound size={12} />
-              <span>Klucze API</span>
-            </button>
-            <button
-              type="button"
-              className="c-footer-btn"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            >
-              {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
-              <span>{theme === "dark" ? "Jasny" : "Ciemny"}</span>
-            </button>
-            <button
-              type="button"
-              className="c-footer-btn font-mono tabular-nums"
-              onClick={() => setLogsOpen((v) => !v)}
-            >
-              <ScrollText size={12} />
-              <span>Logi ({logs.length})</span>
-            </button>
-          </div>
+        <div className="threads-scroll">
+          {filteredThreads.length === 0 ? (
+            <div className="threads-empty">
+              {threads.length === 0 ? "Brak historii rozmów." : "Brak wyników w tej grupie."}
+            </div>
+          ) : (
+            filteredThreads.map((thread) => {
+              const isRenamingHere =
+                renamingState?.threadId === thread.id &&
+                renamingState.source === "sidebar";
+              const groupObj = thread.groupId
+                ? groups.find((g) => g.id === thread.groupId)
+                : undefined;
+
+              return (
+                <div
+                  key={thread.id}
+                  className={`thread-item ${thread.id === activeThreadId ? "is-active" : ""}`}
+                  onClick={() => {
+                    if (!isRenamingHere) {
+                      void handleSelectThread(thread.id);
+                    }
+                  }}
+                >
+                  {isRenamingHere ? (
+                    <div
+                      className="rename-inline-wrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="text"
+                        className="thread-rename-input"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onBlur={() => commitRenameThread(thread.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRenameThread(thread.id);
+                          } else if (e.key === "Escape") {
+                            setRenamingState(null);
+                          }
+                        }}
+                        autoFocus
+                        aria-label="Nowa nazwa rozmowy"
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn-xs"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => commitRenameThread(thread.id)}
+                        aria-label="Zapisz nazwę"
+                        title="Zapisz"
+                      >
+                        <Check size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn-xs"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setRenamingState(null)}
+                        aria-label="Anuluj zmianę nazwy"
+                        title="Anuluj"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="thread-item-main">
+                      <span
+                        className="thread-title"
+                        title={thread.title}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          startRenameThread(thread, "sidebar");
+                        }}
+                      >
+                        {thread.title}
+                      </span>
+                      {groupObj && <span className="thread-group-tag">{groupObj.name}</span>}
+                    </div>
+                  )}
+
+                  {!isRenamingHere && (
+                    <div className="thread-item-actions">
+                      <button
+                        type="button"
+                        className="thread-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startRenameThread(thread, "sidebar");
+                        }}
+                        title="Zmień nazwę"
+                        aria-label="Zmień nazwę rozmowy"
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="thread-delete"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteThread(thread.id);
+                        }}
+                        title="Usuń rozmowę"
+                        aria-label="Usuń rozmowę"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-account-btn"
+            onClick={() => openAccountSettings("account")}
+          >
+            <div className="sidebar-account-avatar">
+              {profilePhotoUrl ? (
+                <img
+                  src={profilePhotoUrl}
+                  alt={profileName}
+                  className="sidebar-account-avatar-img"
+                />
+              ) : user || profileName !== "Użytkownik" ? (
+                (profileName || user?.displayName || user?.email || "K")
+                  .slice(0, 2)
+                  .toUpperCase()
+              ) : (
+                <UserCog size={14} />
+              )}
+            </div>
+            <div className="sidebar-account-text">
+              <span className="sidebar-account-title">
+                {user
+                  ? profileName || user.displayName || user.email || "Konto"
+                  : profileName !== "Użytkownik"
+                    ? profileName
+                    : "Ustawienia konta"}
+              </span>
+              <span className="sidebar-account-sub">
+                {user
+                  ? `Motyw · Klucze API (${configuredProvidersCount}) · Konto`
+                  : `Zaloguj się · Motyw · Klucze (${configuredProvidersCount})`}
+              </span>
+            </div>
+          </button>
         </div>
       </aside>
 
-      {/* Środkowy obszar czatu */}
-      <main className="c-main">
-        <header className="c-topbar">
-          <div className="c-topbar-left">
+      {/* Obszar roboczy */}
+      <main className="workspace">
+        <header className="topbar">
+          <div className="topbar-left">
             {!sidebarOpen && (
               <button
                 type="button"
-                className="c-icon-btn"
+                className="icon-btn"
                 onClick={() => setSidebarOpen(true)}
-                title="Otwórz historię rozmów"
-                aria-label="Otwórz historię rozmów"
+                title="Otwórz historię"
+                aria-label="Otwórz historię"
               >
                 <PanelLeft size={16} />
               </button>
             )}
-            <span className="c-topbar-title">
-              {activeThread ? activeThread.title : "Nowa rozmowa"}
-            </span>
-            <span className="c-topbar-meta" aria-hidden="true">
-              ·
-            </span>
-            <span className="c-topbar-meta">
-              {demoMode ? "Tryb Demo" : "Własne klucze API"}
-            </span>
+
+            {activeThread &&
+            renamingState?.threadId === activeThread.id &&
+            renamingState.source === "topbar" ? (
+              <div className="rename-inline-wrap topbar-rename-wrap">
+                <input
+                  type="text"
+                  className="topbar-rename-input"
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={() => commitRenameThread(activeThread.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitRenameThread(activeThread.id);
+                    } else if (e.key === "Escape") {
+                      setRenamingState(null);
+                    }
+                  }}
+                  autoFocus
+                  aria-label="Zmień tytuł rozmowy"
+                />
+                <button
+                  type="button"
+                  className="icon-btn-xs"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitRenameThread(activeThread.id)}
+                  aria-label="Zapisz tytuł"
+                  title="Zapisz"
+                >
+                  <Check size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn-xs"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setRenamingState(null)}
+                  aria-label="Anuluj zmianę tytułu"
+                  title="Anuluj"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ) : (
+              <div className="topbar-title-wrap">
+                <span
+                  className="topbar-title"
+                  onDoubleClick={() => {
+                    if (activeThread) startRenameThread(activeThread, "topbar");
+                  }}
+                >
+                  {activeThread ? activeThread.title : "Nowa rozmowa"}
+                </span>
+                {activeThread && (
+                  <button
+                    type="button"
+                    className="icon-btn-xs"
+                    onClick={() => startRenameThread(activeThread, "topbar")}
+                    title="Zmień nazwę rozmowy"
+                    aria-label="Zmień nazwę rozmowy"
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeThread && groups.length > 0 && (
+              <select
+                className="topbar-group-select"
+                value={activeThread.groupId || ""}
+                onChange={(e) => handleChangeThreadGroup(activeThread.id, e.target.value)}
+                aria-label="Przypisz rozmowę do grupy"
+              >
+                <option value="">Bez grupy</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
-          <div className="c-topbar-right">
-            <button
-              type="button"
-              className="c-topbar-action"
-              onClick={() => setKeysModalOpen(true)}
-            >
-              <KeyRound size={14} />
-              <span>Klucze API</span>
-            </button>
+
+          <div className="topbar-right">
+            {activeThread && messages.length > 0 && (
+              <>
+                {activeThreadCost.knownResponses > 0 && (
+                  <span
+                    className="topbar-cost font-mono tabular-nums"
+                    title="Szacowany koszt rozmowy na podstawie raportowanych tokenów i znanych stawek (1 USD ≈ 4,00 zł)"
+                  >
+                    {formatUsdPln(activeThreadCost.totalUsd)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="topbar-action-btn"
+                  onClick={() => void handleExportMarkdown()}
+                  title="Eksportuj rozmowę do pliku Markdown (.md)"
+                  aria-label="Eksportuj rozmowę do pliku Markdown"
+                >
+                  <Download size={14} />
+                  <span className="topbar-btn-label">Eksportuj .md</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
-        {messages.length === 0 ? (
-          <div className="c-welcome-screen">
-            <div className="c-welcome-inner">
-              <div className="c-welcome-heading">
-                <BrandSpark size={30} />
-                <h1>{getGreeting()}</h1>
+        {activeThread !== null &&
+        loadingThreadMessagesId !== null &&
+        loadingThreadMessagesId === activeThreadId &&
+        messages.length === 0 ? (
+          <div className="welcome-stage">
+            <div className="threads-empty">Wczytywanie rozmowy...</div>
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="welcome-stage">
+            <div className="welcome-content">
+              <div className="welcome-header">
+                <h1>Jeden czat, wybrane przez Ciebie AI</h1>
+                <p>
+                  Podłącz własne klucze API i przełączaj się między GPT, Claude oraz Gemini w
+                  trakcie jednej rozmowy lub porównuj je równolegle.
+                </p>
               </div>
-              <p className="c-welcome-sub">
-                {currentModel
-                  ? `Aktywny model: ${currentModel.name}. Przełączaj między GPT, Claude i Gemini poniżej lub dodaj własne klucze API.`
-                  : "Dodaj własny klucz API (GPT, Claude, Gemini) lub włącz Tryb Demo, aby rozpocząć."}
-              </p>
+
+              <div className="provider-grid" role="group" aria-label="Wybór dostawcy">
+                {PROVIDER_CARDS.map((card) => {
+                  const readyModel = models.find(
+                    (m) => m.family === card.family && isModelReady(m, keys)
+                  );
+                  const isActive = currentModel?.family === card.family;
+                  return (
+                    <button
+                      key={card.family}
+                      type="button"
+                      disabled={isBusy}
+                      className={`provider-card ${isActive ? "is-active" : ""}`}
+                      onClick={() => handleQuickFamilySwitch(card.family)}
+                    >
+                      <div className="provider-card-top">
+                        <span className="provider-card-name">{card.family}</span>
+                        <span
+                          className={`provider-card-state ${
+                            isActive
+                              ? "is-active"
+                              : readyModel
+                                ? "is-ready"
+                                : "is-missing"
+                          }`}
+                        >
+                          {isActive ? "Aktywny" : readyModel ? "Gotowy" : "Brak klucza"}
+                        </span>
+                      </div>
+                      <div className="provider-card-sub">
+                        {card.providerName} · {card.modelsHint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
               {composerElement}
-              <div className="c-starters">
+
+              <div className="starter-row">
                 {STARTER_PROMPTS.map((item) => (
                   <button
                     key={item}
                     type="button"
-                    className="c-starter-chip"
+                    className="starter-btn"
                     onClick={() => void sendText(item)}
                   >
                     {item}
@@ -929,57 +2418,366 @@ export function App() {
           </div>
         ) : (
           <>
-            <div className="c-chat-scroll">
-              <div className="c-chat-column">
+            <div className="chat-scroll" ref={chatScrollRef}>
+              <div className={`chat-column ${compareMode ? "is-wide" : ""}`}>
                 {messages.map((msg) => {
                   if (msg.kind === "system-switch") {
                     return (
-                      <div key={msg.id} className="c-switch-divider">
+                      <div key={msg.id} className="switch-notice">
                         <span>{msg.content}</span>
                       </div>
                     );
                   }
                   if (msg.kind === "system-error") {
                     return (
-                      <div key={msg.id} className="c-error-banner">
+                      <div key={msg.id} className="error-banner">
                         {msg.content}
                       </div>
                     );
                   }
                   if (msg.kind === "user") {
+                    const isEditing = editingMsgId === msg.id;
                     return (
-                      <div key={msg.id} className="c-user-row">
-                        <div className="c-user-bubble">
-                          <MarkdownContent content={msg.content} />
+                      <div key={msg.id} className="msg-user-row">
+                        <div className="msg-user-wrap">
+                          <div className="msg-user-card">
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <div className="msg-attachments">
+                                {msg.attachments.map((att) => (
+                                  <div key={att.id} className="msg-attachment-item">
+                                    {att.kind === "image" && att.dataUrl ? (
+                                      <img
+                                        src={att.dataUrl}
+                                        alt={att.name}
+                                        className="msg-attachment-img"
+                                      />
+                                    ) : (
+                                      <span className="msg-attachment-badge">
+                                        <FileText size={12} />
+                                        <span>{att.name}</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {isEditing ? (
+                              <div className="msg-edit-box">
+                                <textarea
+                                  rows={3}
+                                  value={editingDraft}
+                                  onChange={(e) => setEditingDraft(e.target.value)}
+                                  autoFocus
+                                />
+                                <div className="msg-edit-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => setEditingMsgId(null)}
+                                  >
+                                    Anuluj
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-primary"
+                                    disabled={!editingDraft.trim()}
+                                    onClick={() => void handleSaveEditedPrompt(msg.id)}
+                                  >
+                                    Zapisz i wyślij
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <MarkdownContent content={msg.content} />
+                            )}
+                          </div>
+
+                          {!isEditing && !isBusy && (
+                            <button
+                              type="button"
+                              className="msg-user-edit-btn"
+                              onClick={() => {
+                                setEditingMsgId(msg.id);
+                                setEditingDraft(msg.content);
+                              }}
+                              title="Edytuj i wyślij ponownie"
+                            >
+                              <Pencil size={11} />
+                              <span>Edytuj</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
                   }
-                  return (
-                    <div key={msg.id} className="c-assistant-row">
-                      <div className="c-assistant-avatar">
-                        <BrandSpark size={15} />
+
+                  if (msg.kind === "assistant-compare" && msg.comparisons) {
+                    return (
+                      <div key={msg.id} className="compare-grid">
+                        {msg.comparisons.map((entry) => {
+                          const tone = getProviderTone(entry.provider);
+                          const isPreferred = msg.selectedCompareId === entry.id;
+                          const costLabel = formatMessageCostLabel(
+                            entry.meta,
+                            models,
+                            entry.modelId
+                          );
+                          const entryElapsed =
+                            entry.streaming && entry.startedAt
+                              ? formatDuration(Math.max(100, nowTick - entry.startedAt))
+                              : "";
+                          return (
+                            <div
+                              key={entry.id}
+                              className={`compare-col ${isPreferred ? "is-preferred" : ""}`}
+                            >
+                              <div className="compare-col-head">
+                                <div className="compare-col-model">
+                                  <span className={`msg-avatar sm ${tone}`}>
+                                    <ProviderLogo provider={entry.provider} size={13} />
+                                  </span>
+                                  <strong>{entry.modelName}</strong>
+                                </div>
+                                <button
+                                  type="button"
+                                  className={`compare-pick-btn ${isPreferred ? "is-picked" : ""}`}
+                                  onClick={() => handleSelectCompareWinner(msg.id, entry.id)}
+                                  disabled={Boolean(entry.error) || Boolean(entry.streaming)}
+                                >
+                                  {isPreferred ? (
+                                    <>
+                                      <Check size={12} />
+                                      <span>Wybrana</span>
+                                    </>
+                                  ) : (
+                                    <span>Wybierz</span>
+                                  )}
+                                </button>
+                              </div>
+
+                              <div
+                                className={`compare-col-body msg-prose ${
+                                  entry.streaming && entry.content ? "streaming-cursor" : ""
+                                }`}
+                              >
+                                {entry.error ? (
+                                  <div className="error-banner">{entry.error}</div>
+                                ) : entry.streaming && !entry.content ? (
+                                  <div className="msg-waiting-line font-mono tabular-nums">
+                                    <span>Oczekiwanie na {entry.modelName}</span>
+                                    {entryElapsed && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>{entryElapsed}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <MarkdownContent
+                                    content={entry.content}
+                                    onOpenArtifact={(art) => setActiveArtifact(art)}
+                                  />
+                                )}
+                              </div>
+
+                              {entry.streaming && entry.content && (
+                                <div className="compare-col-foot">
+                                  <div className="msg-meta font-mono tabular-nums">
+                                    <span>Generowanie ({entry.modelName})</span>
+                                    {entryElapsed && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>{entryElapsed}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                               {entry.meta && (() => {
+                                 const durationLabel = formatDuration(entry.meta.ms);
+                                 return (
+                                   <div className="compare-col-foot">
+                                     <div className="msg-meta font-mono tabular-nums">
+                                       <span>{formatMessageTokens(entry.meta)}</span>
+                                       {costLabel && (
+                                         <>
+                                           <span aria-hidden="true">·</span>
+                                           <span>{costLabel}</span>
+                                         </>
+                                       )}
+                                       {durationLabel && (
+                                         <>
+                                           <span aria-hidden="true">·</span>
+                                           <span>{durationLabel}</span>
+                                         </>
+                                       )}
+                                     </div>
+                                  <button
+                                    type="button"
+                                    className="msg-copy-btn"
+                                    onClick={() =>
+                                      void handleCopyMessage(entry.id, entry.content)
+                                    }
+                                  >
+                                    {copiedMsgId === entry.id ? (
+                                      <Check size={12} />
+                                    ) : (
+                                      <Copy size={12} />
+                                    )}
+                                    <span>
+                                      {copiedMsgId === entry.id ? "Skopiowano" : "Kopiuj"}
+                                    </span>
+                                  </button>
+                                   </div>
+                                 );
+                               })()}
+                             </div>
+                           );
+                        })}
                       </div>
-                      <div className="c-assistant-body">
-                        <div className={`c-prose ${msg.streaming ? "streaming-cursor" : ""}`}>
-                          <MarkdownContent
-                            content={msg.content}
-                            onOpenArtifact={(art) => setActiveArtifact(art)}
-                          />
-                        </div>
-                        {msg.meta && (
-                          <div className="c-assistant-meta font-mono tabular-nums">
-                            <span>{msg.meta.modelName}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{msg.meta.tokens.toLocaleString("pl-PL")} tok</span>
-                            {msg.meta.ms > 0 && (
+                    );
+                  }
+
+                  const activeProvider =
+                    msg.meta?.provider ?? msg.streamingProvider ?? currentModel?.provider;
+                  const tone = getProviderTone(activeProvider);
+                  const costLabel = formatMessageCostLabel(msg.meta, models);
+                  const retryMenuOpen = retryMenuMsgId === msg.id;
+                  const activeWaitModelName =
+                    msg.streamingModelName || currentModel?.name || "model AI";
+                  const waitElapsed =
+                    msg.streaming && msg.streamingStartedAt
+                      ? formatDuration(Math.max(100, nowTick - msg.streamingStartedAt))
+                      : "";
+
+                  return (
+                    <div key={msg.id} className="msg-assistant-row">
+                      <div className={`msg-avatar ${tone}`}>
+                        <ProviderLogo provider={activeProvider} size={16} />
+                      </div>
+                      <div className="msg-assistant-body">
+                        {msg.streaming && !msg.content ? (
+                          <div className="msg-waiting-line font-mono tabular-nums">
+                            <span>Oczekiwanie na {activeWaitModelName}</span>
+                            {waitElapsed && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span>{msg.meta.ms} ms</span>
+                                <span>{waitElapsed}</span>
                               </>
                             )}
                           </div>
+                        ) : (
+                          <div
+                            className={`msg-prose ${
+                              msg.streaming && msg.content ? "streaming-cursor" : ""
+                            }`}
+                          >
+                            <MarkdownContent
+                              content={msg.content}
+                              onOpenArtifact={(art) => setActiveArtifact(art)}
+                            />
+                          </div>
                         )}
+
+                        {msg.streaming && msg.content && (
+                          <div className="msg-assistant-foot">
+                            <div className="msg-meta font-mono tabular-nums">
+                              <span>Generowanie: {activeWaitModelName}</span>
+                              {waitElapsed && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{waitElapsed}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {msg.meta && (() => {
+                          const durationLabel = formatDuration(msg.meta.ms);
+                          return (
+                            <div className="msg-assistant-foot">
+                              <div className="msg-meta font-mono tabular-nums">
+                                <span>{msg.meta.modelName}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatMessageTokens(msg.meta)}</span>
+                                {costLabel && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{costLabel}</span>
+                                  </>
+                                )}
+                                {durationLabel && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{durationLabel}</span>
+                                  </>
+                                )}
+                              </div>
+
+                            <div className="msg-actions-right">
+                              {!isBusy && readyModels.length > 0 && (
+                                <div className="retry-wrap">
+                                  <button
+                                    type="button"
+                                    className="msg-copy-btn"
+                                    onClick={() =>
+                                      setRetryMenuMsgId((cur) =>
+                                        cur === msg.id ? null : msg.id
+                                      )
+                                    }
+                                  >
+                                    <RefreshCw size={12} />
+                                    <span>Ponów innym modelem</span>
+                                  </button>
+
+                                  {retryMenuOpen && (
+                                    <div className="retry-popover" role="menu">
+                                      <div className="retry-popover-title">
+                                        Wybierz model do ponowienia:
+                                      </div>
+                                      <div className="retry-popover-list">
+                                        {readyModels.map((m) => (
+                                          <button
+                                            key={m.id}
+                                            type="button"
+                                            className="retry-model-option"
+                                            onClick={() => void handleRetryWithModel(msg.id, m)}
+                                          >
+                                            <span>{m.name}</span>
+                                            <span className="retry-provider">
+                                              {m.family === "Inne"
+                                                ? m.provider.toUpperCase()
+                                                : m.family}
+                                            </span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              <button
+                                type="button"
+                                className="msg-copy-btn"
+                                onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                              >
+                                {copiedMsgId === msg.id ? (
+                                  <Check size={12} />
+                                ) : (
+                                  <Copy size={12} />
+                                )}
+                                <span>
+                                  {copiedMsgId === msg.id ? "Skopiowano" : "Kopiuj"}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   );
@@ -987,50 +2785,41 @@ export function App() {
                 <div ref={chatEndRef} />
               </div>
             </div>
-            <div className="c-bottom-dock">
-              {composerElement}
-              <div className="c-disclaimer">
-                {switchMode === "manual"
-                  ? "Tryb wyboru modelu · Możesz swobodnie przełączać między GPT, Claude i Gemini w jednej rozmowie"
-                  : "Tryb Auto-kaskada · Po wyczerpaniu limitu automatycznie przełącza na kolejny model"}
-              </div>
-            </div>
+            <div className="bottom-dock">{composerElement}</div>
           </>
-        )}
-
-        {logsOpen && (
-          <div className="c-logs-drawer">
-            <div className="c-logs-header">
-              <span>Dziennik zdarzeń modeli</span>
-              <button
-                type="button"
-                className="c-icon-btn"
-                onClick={() => setLogsOpen(false)}
-                aria-label="Zamknij dziennik"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <div className="c-logs-body">
-              {logs.map((entry) => (
-                <div key={entry.id}>
-                  [{entry.time}] {entry.text}
-                </div>
-              ))}
-              <div ref={logEndRef} />
-            </div>
-          </div>
         )}
       </main>
 
-      {/* Prawy panel: Artifacts */}
+      {/* Panel podglądu kodu */}
       <ArtifactsPanel artifact={activeArtifact} onClose={() => setActiveArtifact(null)} />
 
-      <KeysModal
-        open={keysModalOpen}
+      <AccountSettingsModal
+        open={accountSettingsOpen}
+        initialSection={accountSettingsSection}
         initialKeys={keys}
-        onClose={() => setKeysModalOpen(false)}
-        onSave={handleSaveKeys}
+        user={user}
+        authReady={authReady}
+        authBusy={authBusy}
+        accountNotice={accountNotice}
+        profileName={profileName}
+        profilePhotoUrl={profilePhotoUrl}
+        theme={theme}
+        onChangeTheme={(nextTheme) => {
+          setTheme(nextTheme);
+          scheduleCloudPrefSync({ theme: nextTheme });
+        }}
+        onSignInGoogle={handleGoogleSignIn}
+        onSignInGithub={handleGithubSignIn}
+        onSignInEmail={handleEmailSignIn}
+        onRegisterEmail={handleEmailRegister}
+        onResetPassword={handleResetPassword}
+        onResendVerification={handleResendVerification}
+        onRefreshAuth={handleRefreshAuth}
+        onUpdateProfile={handleUpdateProfile}
+        onChangeEmail={handleChangeEmail}
+        onSignOut={handleSignOut}
+        onClose={() => setAccountSettingsOpen(false)}
+        onSaveKeys={handleSaveKeys}
         onDetectOllama={handleDetectOllama}
       />
     </div>

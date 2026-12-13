@@ -1,16 +1,53 @@
-import { DEFAULT_MODELS, DEMO_MODELS } from "../data/models";
-import type { ApiKeys, ChatThread, ModelConfig, SwitchMode } from "../types";
+import { DEFAULT_MODELS } from "../data/models";
+import type {
+  ApiKeys,
+  ChatMessage,
+  ChatThread,
+  ModelConfig,
+  SwitchMode,
+  SystemPromptPreset,
+  ThreadGroup,
+} from "../types";
 
 const KEYS_STORAGE = "cascade_ts_api_keys_v2";
-const MODELS_STORAGE = "cascade_ts_models_v2";
-const DEMO_FLAG_STORAGE = "cascade_ts_demo_mode_v2";
+const MODELS_STORAGE = "cascade_ts_models_v3";
 const SYSTEM_PROMPT_STORAGE = "cascade_ts_system_prompt_v2";
 const THREADS_STORAGE = "cascade_ts_threads_v1";
+const GROUPS_STORAGE = "cascade_ts_groups_v1";
+const PRESETS_STORAGE = "cascade_ts_presets_v1";
 const SWITCH_MODE_STORAGE = "cascade_ts_switch_mode_v1";
 const SELECTED_MODEL_STORAGE = "cascade_ts_selected_model_v1";
+const COMPARE_MODELS_STORAGE = "cascade_ts_compare_models_v1";
 
-export function loadKeys(): ApiKeys {
-  const emptyKeys: ApiKeys = {
+export const BUILT_IN_PRESETS: SystemPromptPreset[] = [
+  {
+    id: "builtin-concise-pl",
+    title: "Zwięzły ekspert PL",
+    prompt:
+      "Odpowiadaj po polsku, konkretnie i rzeczowo. Unikaj zbędnych wstępów; używaj krótkich list i bloków kodu tam, gdzie to ułatwia odbiór.",
+    isBuiltIn: true,
+    updatedAt: 0,
+  },
+  {
+    id: "builtin-code-review",
+    title: "Code Review (Senior)",
+    prompt:
+      "Przeanalizuj kod jak doświadczony inżynier. Wskaż błędy logiczne, ryzyka bezpieczeństwa, problemy z wydajnością i zaproponuj czyste poprawki.",
+    isBuiltIn: true,
+    updatedAt: 0,
+  },
+  {
+    id: "builtin-translator",
+    title: "Tłumacz techniczny",
+    prompt:
+      "Tłumacz precyzyjnie z zachowaniem terminologii technicznej. Zachowaj oryginalne nazwy identyfikatorów, komend i fragmentów kodu.",
+    isBuiltIn: true,
+    updatedAt: 0,
+  },
+];
+
+export function emptyApiKeys(): ApiKeys {
+  return {
     openai: "",
     anthropic: "",
     gemini: "",
@@ -20,9 +57,13 @@ export function loadKeys(): ApiKeys {
     mistral: "",
     ollamaEnabled: false,
   };
+}
+
+export function loadKeys(): ApiKeys {
+  const empty = emptyApiKeys();
   try {
     const raw = localStorage.getItem(KEYS_STORAGE);
-    if (!raw) return emptyKeys;
+    if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<ApiKeys>;
     return {
       openai: parsed.openai || "",
@@ -35,7 +76,7 @@ export function loadKeys(): ApiKeys {
       ollamaEnabled: Boolean(parsed.ollamaEnabled),
     };
   } catch {
-    return emptyKeys;
+    return empty;
   }
 }
 
@@ -56,17 +97,7 @@ export function hasAnyConfiguredProvider(keys: ApiKeys): boolean {
   );
 }
 
-export function loadDemoMode(keys: ApiKeys): boolean {
-  const saved = localStorage.getItem(DEMO_FLAG_STORAGE);
-  if (saved !== null) return saved === "true";
-  return !hasAnyConfiguredProvider(keys);
-}
-
-export function saveDemoMode(enabled: boolean): void {
-  localStorage.setItem(DEMO_FLAG_STORAGE, String(enabled));
-}
-
-export function loadRealModels(): ModelConfig[] {
+export function loadModels(): ModelConfig[] {
   try {
     const raw = localStorage.getItem(MODELS_STORAGE);
     if (raw) {
@@ -77,9 +108,16 @@ export function loadRealModels(): ModelConfig[] {
         return {
           ...m,
           family: m.family || def?.family || "Inne",
+          usedTokens: typeof m.usedTokens === "number" ? m.usedTokens : 0,
+          unknownTokenResponses:
+            typeof m.unknownTokenResponses === "number" ? m.unknownTokenResponses : 0,
+          inputPer1MUsd:
+            typeof m.inputPer1MUsd === "number" ? m.inputPer1MUsd : (def?.inputPer1MUsd ?? null),
+          outputPer1MUsd:
+            typeof m.outputPer1MUsd === "number" ? m.outputPer1MUsd : (def?.outputPer1MUsd ?? null),
+          isFree: typeof m.isFree === "boolean" ? m.isFree : def?.isFree,
         };
       });
-      // Ensure newly added GPT / Claude / Gemini defaults are appended if missing
       for (const def of DEFAULT_MODELS) {
         if (!savedById.has(def.id)) {
           merged.push(structuredClone(def));
@@ -88,17 +126,13 @@ export function loadRealModels(): ModelConfig[] {
       return merged;
     }
   } catch {
-    // fallback to defaults
+    // fallback
   }
   return structuredClone(DEFAULT_MODELS);
 }
 
-export function saveRealModels(models: ModelConfig[]): void {
+export function saveModels(models: ModelConfig[]): void {
   localStorage.setItem(MODELS_STORAGE, JSON.stringify(models));
-}
-
-export function createDemoModels(): ModelConfig[] {
-  return structuredClone(DEMO_MODELS);
 }
 
 export function loadSystemPrompt(): string {
@@ -109,10 +143,53 @@ export function saveSystemPrompt(prompt: string): void {
   localStorage.setItem(SYSTEM_PROMPT_STORAGE, prompt);
 }
 
+export function sanitizeMessagesForLocalStorage(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((msg) => ({
+    ...msg,
+    streaming: false,
+    attachments: msg.attachments?.map((att) => ({
+      ...att,
+      // Avoid exceeding browser localStorage quota with multi-MB image data URLs
+      dataUrl: att.dataUrl && att.dataUrl.length <= 120_000 ? att.dataUrl : undefined,
+      textContent:
+        att.textContent && att.textContent.length > 16_000
+          ? att.textContent.slice(0, 16_000)
+          : att.textContent,
+    })),
+  }));
+}
+
 export function loadThreads(): ChatThread[] {
   try {
     const raw = localStorage.getItem(THREADS_STORAGE);
-    if (raw) return JSON.parse(raw) as ChatThread[];
+    if (raw) {
+      const parsed = JSON.parse(raw) as Array<Partial<ChatThread>>;
+      return parsed.map((thread) => ({
+        id: String(thread.id || ""),
+        title: String(thread.title || "Rozmowa"),
+        groupId: typeof thread.groupId === "string" ? thread.groupId : "",
+        updatedAt: typeof thread.updatedAt === "number" ? thread.updatedAt : Date.now(),
+        messagesLoaded: true,
+        messages: Array.isArray(thread.messages)
+          ? thread.messages.map((msg) =>
+              msg.meta
+                ? {
+                    ...msg,
+                    streaming: false,
+                    meta: {
+                      ...msg.meta,
+                      tokens: typeof msg.meta.tokens === "number" ? msg.meta.tokens : null,
+                      inputTokens:
+                        typeof msg.meta.inputTokens === "number" ? msg.meta.inputTokens : null,
+                      outputTokens:
+                        typeof msg.meta.outputTokens === "number" ? msg.meta.outputTokens : null,
+                    },
+                  }
+                : { ...msg, streaming: false }
+            )
+          : [],
+      }));
+    }
   } catch {
     // fallback
   }
@@ -120,7 +197,55 @@ export function loadThreads(): ChatThread[] {
 }
 
 export function saveThreads(threads: ChatThread[]): void {
-  localStorage.setItem(THREADS_STORAGE, JSON.stringify(threads));
+  try {
+    const compact = threads.map((t) => ({
+      id: t.id,
+      title: t.title,
+      groupId: t.groupId || "",
+      updatedAt: t.updatedAt,
+      messages: sanitizeMessagesForLocalStorage(t.messages),
+    }));
+    localStorage.setItem(THREADS_STORAGE, JSON.stringify(compact));
+  } catch {
+    // Ignore localStorage quota overflow
+  }
+}
+
+export function loadGroups(): ThreadGroup[] {
+  try {
+    const raw = localStorage.getItem(GROUPS_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ThreadGroup[];
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {
+    // fallback
+  }
+  return [];
+}
+
+export function saveGroups(groups: ThreadGroup[]): void {
+  localStorage.setItem(GROUPS_STORAGE, JSON.stringify(groups));
+}
+
+export function loadCustomPresets(): SystemPromptPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as SystemPromptPreset[];
+      return Array.isArray(parsed) ? parsed.filter((p) => !p.isBuiltIn) : [];
+    }
+  } catch {
+    // fallback
+  }
+  return [];
+}
+
+export function saveCustomPresets(presets: SystemPromptPreset[]): void {
+  localStorage.setItem(
+    PRESETS_STORAGE,
+    JSON.stringify(presets.filter((p) => !p.isBuiltIn))
+  );
 }
 
 export function loadSwitchMode(): SwitchMode {
@@ -133,7 +258,9 @@ export function saveSwitchMode(mode: SwitchMode): void {
 }
 
 export function loadSelectedModelId(): string | null {
-  return localStorage.getItem(SELECTED_MODEL_STORAGE) || null;
+  const saved = localStorage.getItem(SELECTED_MODEL_STORAGE);
+  if (!saved || saved.startsWith("demo-")) return null;
+  return saved;
 }
 
 export function saveSelectedModelId(id: string | null): void {
@@ -142,4 +269,21 @@ export function saveSelectedModelId(id: string | null): void {
   } else {
     localStorage.removeItem(SELECTED_MODEL_STORAGE);
   }
+}
+
+export function loadCompareModelIds(): string[] {
+  try {
+    const raw = localStorage.getItem(COMPARE_MODELS_STORAGE);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string").slice(0, 3)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCompareModelIds(ids: string[]): void {
+  localStorage.setItem(COMPARE_MODELS_STORAGE, JSON.stringify(ids.slice(0, 3)));
 }

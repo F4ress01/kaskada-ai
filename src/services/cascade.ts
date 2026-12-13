@@ -2,18 +2,12 @@ import type { ApiHistoryItem, ApiKeys, ModelConfig, ProviderType, SwitchMode } f
 import { isAbortError, isQuotaOrUnavailableError, streamFromModel } from "./providers";
 
 export function hasKeyForProvider(provider: ProviderType, keys: ApiKeys): boolean {
-  if (provider === "demo") return true;
   if (provider === "ollama") return keys.ollamaEnabled;
   return keys[provider].trim().length > 4;
 }
 
 export function isModelReady(model: ModelConfig, keys: ApiKeys): boolean {
-  return (
-    model.enabled &&
-    !model.exhausted &&
-    model.usedTokens < model.tokenLimit &&
-    hasKeyForProvider(model.provider, keys)
-  );
+  return model.enabled && !model.exhausted && hasKeyForProvider(model.provider, keys);
 }
 
 export function getNextAvailableModel(list: ModelConfig[], keys: ApiKeys): ModelConfig | null {
@@ -43,19 +37,19 @@ export interface RunCascadeOptions {
   history: ApiHistoryItem[];
   systemPrompt: string;
   signal: AbortSignal;
-  onModelStart: (model: ModelConfig, tierNumber: number) => void;
+  onModelStart: (model: ModelConfig) => void;
   onChunk: (partialText: string) => void;
   onSuccess: (result: {
     model: ModelConfig;
-    tierNumber: number;
     reply: string;
-    tokens: number;
+    tokens: number | null;
+    inputTokens: number | null;
+    outputTokens: number | null;
     ms: number;
   }) => void;
   onSwitch: (notice: string) => void;
   onError: (message: string) => void;
-  onAborted: (partialText: string, model: ModelConfig, tierNumber: number) => void;
-  onLog: (message: string) => void;
+  onAborted: (partialText: string, model: ModelConfig) => void;
   onModelsMutated: (updatedList: ModelConfig[]) => void;
 }
 
@@ -73,16 +67,13 @@ export async function runCascade({
   onSwitch,
   onError,
   onAborted,
-  onLog,
   onModelsMutated,
 }: RunCascadeOptions): Promise<void> {
   const workingList = list.map((m) => ({ ...m }));
   let model = resolveActiveModel(workingList, keys, switchMode, selectedModelId);
 
   while (model) {
-    const tierNumber = workingList.indexOf(model) + 1;
-    onLog(`Wysyłanie do: ${model.name} (${model.provider.toUpperCase()})...`);
-    onModelStart(model, tierNumber);
+    onModelStart(model);
     let lastPartial = "";
 
     try {
@@ -98,48 +89,30 @@ export async function runCascade({
         },
       });
 
-      model.usedTokens += result.tokens;
+      if (result.tokens !== null) {
+        model.usedTokens += result.tokens;
+      } else {
+        model.unknownTokenResponses += 1;
+      }
+
       onSuccess({
         model,
-        tierNumber,
         reply: result.reply,
         tokens: result.tokens,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
         ms: result.ms,
       });
-
-      if (model.usedTokens >= model.tokenLimit) {
-        model.exhausted = true;
-        model.exhaustReason = "Zużyto lokalny limit tokenów";
-        if (switchMode === "cascade") {
-          const next = getNextAvailableModel(workingList, keys);
-          if (next) {
-            const msg = `Model ${model.name} osiągnął limit (${model.usedTokens}/${model.tokenLimit}). Kolejna wiadomość użyje: ${next.name}.`;
-            onSwitch(msg);
-            onLog(msg);
-          } else {
-            onError(`Model ${model.name} zużył limit i był ostatnim dostępnym modelem.`);
-          }
-        } else {
-          const msg = `Model ${model.name} osiągnął lokalny limit tokenów (${model.usedTokens}/${model.tokenLimit}). Wybierz inny model lub zresetuj licznik.`;
-          onSwitch(msg);
-          onLog(msg);
-        }
-      }
 
       onModelsMutated(workingList);
       return;
     } catch (err) {
       if (isAbortError(err)) {
-        const estTokens = lastPartial ? Math.max(1, Math.ceil(lastPartial.length / 4)) : 0;
-        model.usedTokens += estTokens;
-        onModelsMutated(workingList);
-        onAborted(lastPartial, model, tierNumber);
-        onLog(`Zatrzymano generowanie (${model.name}).`);
+        onAborted(lastPartial, model);
         return;
       }
 
       const message = err instanceof Error ? err.message : "Nieznany błąd";
-      onLog(`Błąd ${model.name}: ${message}`);
 
       if (switchMode === "cascade" && !lastPartial && isQuotaOrUnavailableError(err)) {
         model.exhausted = true;
@@ -147,13 +120,11 @@ export async function runCascade({
         onModelsMutated(workingList);
         const next = getNextAvailableModel(workingList, keys);
         if (next) {
-          const notice = `${model.name} niedostępny lub osiągnął limit. Przełączam na: ${next.name}...`;
-          onSwitch(notice);
-          onLog(notice);
+          onSwitch(`${model.name} osiągnął limit lub jest niedostępny. Przełączam na ${next.name}.`);
           model = next;
           continue;
         }
-        onError("Wszystkie dostępne modele w kaskadzie wyczerpały swoje limity.");
+        onError("Wszystkie dostępne modele osiągnęły limity lub są niedostępne.");
         return;
       }
 

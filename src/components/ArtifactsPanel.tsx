@@ -23,7 +23,7 @@ export function ArtifactsPanel({ artifact, onClose }: ArtifactsPanelProps) {
 
   const srcDoc =
     artifact.lang.toLowerCase() === "svg"
-      ? `<!DOCTYPE html><html><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#191816;">${artifact.code}</body></html>`
+      ? `<!DOCTYPE html><html><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0d12;">${artifact.code}</body></html>`
       : artifact.code;
 
   const handleCopy = async () => {
@@ -48,16 +48,16 @@ export function ArtifactsPanel({ artifact, onClose }: ArtifactsPanelProps) {
   };
 
   return (
-    <aside className="c-artifacts-panel" aria-label="Panel Artifacts">
-      <div className="c-artifacts-header">
-        <div className="c-artifacts-title">
-          <span className="c-artifacts-lang">{artifact.lang.toUpperCase()}</span>
+    <aside className="artifacts-panel" aria-label="Panel podglądu kodu">
+      <div className="artifacts-header">
+        <div className="artifacts-title">
+          <span className="artifacts-lang font-mono">{artifact.lang.toUpperCase()}</span>
           <span aria-hidden="true">·</span>
           <span>{artifact.title}</span>
         </div>
-        <div className="c-artifacts-tools">
+        <div className="artifacts-tools">
           {canPreview && (
-            <div className="c-segmented">
+            <div className="segmented-control">
               <button
                 type="button"
                 className={tab === "preview" ? "active" : ""}
@@ -74,37 +74,37 @@ export function ArtifactsPanel({ artifact, onClose }: ArtifactsPanelProps) {
               </button>
             </div>
           )}
-          <button type="button" className="c-icon-mini" onClick={handleCopy}>
+          <button type="button" className="icon-btn-sm" onClick={handleCopy}>
             {copied ? <Check size={12} /> : <Copy size={12} />}
             <span>{copied ? "Skopiowano" : "Kopiuj"}</span>
           </button>
-          <button type="button" className="c-icon-mini" onClick={handleDownload}>
+          <button type="button" className="icon-btn-sm" onClick={handleDownload}>
             <Download size={12} />
             <span>Pobierz</span>
           </button>
           <button
             type="button"
-            className="c-icon-btn"
+            className="icon-btn"
             onClick={onClose}
-            title="Zamknij panel Artifacts"
-            aria-label="Zamknij panel Artifacts"
+            title="Zamknij panel"
+            aria-label="Zamknij panel"
           >
             <X size={15} />
           </button>
         </div>
       </div>
 
-      <div className="c-artifacts-body">
+      <div className="artifacts-body">
         {tab === "preview" && canPreview ? (
           <iframe
-            className="c-artifacts-iframe"
+            className="artifacts-iframe"
             title={artifact.title}
             sandbox="allow-scripts"
             srcDoc={srcDoc}
           />
         ) : (
-          <pre className="c-artifacts-code">
-            <code>{artifact.code}</code>
+          <pre className="artifacts-code">
+            <code className="font-mono">{artifact.code}</code>
           </pre>
         )}
       </div>

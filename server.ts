@@ -18,15 +18,36 @@ type AllowedProvider =
   | "mistral"
   | "ollama";
 
+interface ValidatedImageAttachment {
+  kind: "image";
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  base64Data: string;
+}
+
+interface ValidatedTextAttachment {
+  kind: "text";
+  name: string;
+  textContent: string;
+}
+
+type ValidatedAttachment = ValidatedImageAttachment | ValidatedTextAttachment;
+
 interface ChatHistoryMessage {
   role: "user" | "assistant";
   content: string;
+  attachments: ValidatedAttachment[];
 }
 
 interface StreamChatBody {
   provider: AllowedProvider;
   modelId: string;
-  history: ChatHistoryMessage[];
+  history: Array<{
+    role?: unknown;
+    content?: unknown;
+    attachments?: unknown;
+  }>;
   systemPrompt?: string;
 }
 
@@ -53,28 +74,142 @@ const OPENAI_COMPAT_ENDPOINTS: Record<
   ollama: "http://127.0.0.1:11434/v1/chat/completions",
 };
 
+const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+
+function validateAttachments(raw: unknown): ValidatedAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: ValidatedAttachment[] = [];
+
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const name =
+      typeof record.name === "string" ? record.name.slice(0, 200) : "zalacznik";
+
+    if (record.kind === "image" && typeof record.dataUrl === "string") {
+      const match = record.dataUrl.match(DATA_URL_IMAGE_RE);
+      if (!match) continue;
+      const mimeType = match[1];
+      const base64Data = match[2];
+      // Approximate decoded byte limit ~ 5 MB
+      if (base64Data.length > 7_000_000) continue;
+      valid.push({
+        kind: "image",
+        name,
+        mimeType,
+        dataUrl: record.dataUrl,
+        base64Data,
+      });
+    } else if (record.kind === "text" && typeof record.textContent === "string") {
+      valid.push({
+        kind: "text",
+        name,
+        textContent: record.textContent.slice(0, 40_000),
+      });
+    }
+  }
+
+  return valid;
+}
+
+function buildTextWithFileAttachments(msg: ChatHistoryMessage): string {
+  const textAttachments = msg.attachments.filter(
+    (a): a is ValidatedTextAttachment => a.kind === "text"
+  );
+  if (textAttachments.length === 0) return msg.content;
+  const blocks = textAttachments.map(
+    (att) => `[Załącznik: ${att.name}]\n\`\`\`\n${att.textContent}\n\`\`\``
+  );
+  return msg.content.trim()
+    ? `${msg.content.trim()}\n\n${blocks.join("\n\n")}`
+    : blocks.join("\n\n");
+}
+
 function sendSseEvent(res: Response, payload: Record<string, unknown>) {
   if (!res.writableEnded) {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   }
 }
 
-function normalizeAnthropicMessages(history: ChatHistoryMessage[]): ChatHistoryMessage[] {
-  const merged: ChatHistoryMessage[] = [];
+type AnthropicContentBlock =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      source: { type: "base64"; media_type: string; data: string };
+    };
+
+function buildAnthropicContent(msg: ChatHistoryMessage): AnthropicContentBlock[] {
+  const blocks: AnthropicContentBlock[] = [];
+  for (const att of msg.attachments) {
+    if (att.kind === "image") {
+      blocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: att.mimeType,
+          data: att.base64Data,
+        },
+      });
+    }
+  }
+  const combinedText = buildTextWithFileAttachments(msg).trim();
+  if (combinedText) {
+    blocks.push({ type: "text", text: combinedText });
+  } else if (blocks.length > 0) {
+    blocks.push({ type: "text", text: "(Załączono obraz)" });
+  }
+  return blocks;
+}
+
+function normalizeAnthropicMessages(
+  history: ChatHistoryMessage[]
+): Array<{ role: "user" | "assistant"; content: AnthropicContentBlock[] }> {
+  const merged: Array<{ role: "user" | "assistant"; content: AnthropicContentBlock[] }> = [];
   for (const item of history) {
-    const content = item.content.trim();
-    if (!content) continue;
+    const blocks = buildAnthropicContent(item);
+    if (blocks.length === 0) continue;
     const prev = merged[merged.length - 1];
     if (prev && prev.role === item.role) {
-      prev.content = `${prev.content}\n\n${content}`;
+      prev.content.push(...blocks);
     } else {
-      merged.push({ role: item.role, content });
+      merged.push({ role: item.role, content: blocks });
     }
   }
   if (merged.length > 0 && merged[0].role !== "user") {
-    merged.unshift({ role: "user", content: "(Kontekst rozmowy)" });
+    merged.unshift({
+      role: "user",
+      content: [{ type: "text", text: "(Kontekst rozmowy)" }],
+    });
   }
   return merged;
+}
+
+function buildOpenAiCompatMessage(msg: ChatHistoryMessage): {
+  role: "user" | "assistant";
+  content:
+    | string
+    | Array<
+        | { type: "text"; text: string }
+        | { type: "image_url"; image_url: { url: string } }
+      >;
+} {
+  const combinedText = buildTextWithFileAttachments(msg);
+  const images = msg.attachments.filter(
+    (a): a is ValidatedImageAttachment => a.kind === "image"
+  );
+  if (images.length === 0 || msg.role === "assistant") {
+    return { role: msg.role, content: combinedText };
+  }
+  return {
+    role: msg.role,
+    content: [
+      { type: "text", text: combinedText.trim() || "(Załączono obraz)" },
+      ...images.map((img) => ({
+        type: "image_url" as const,
+        image_url: { url: img.dataUrl },
+      })),
+    ],
+  };
 }
 
 async function readUpstreamSse(
@@ -138,41 +273,10 @@ function extractHttpStatus(err: unknown): number {
 
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "16mb" }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
-  });
-
-  app.get("/api/providers/openrouter-free", async (_req, res) => {
-    try {
-      const upstream = await fetch("https://openrouter.ai/api/v1/models", {
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!upstream.ok) {
-        return res.status(upstream.status).json({ error: `HTTP ${upstream.status}` });
-      }
-      const json = (await upstream.json()) as {
-        data?: Array<{
-          id: string;
-          name?: string;
-          context_length?: number;
-          pricing?: { prompt?: string; completion?: string };
-        }>;
-      };
-      const free = (json.data ?? []).filter(
-        (m) =>
-          m.id.endsWith(":free") &&
-          m.pricing &&
-          Number.parseFloat(m.pricing.prompt ?? "1") === 0 &&
-          Number.parseFloat(m.pricing.completion ?? "1") === 0
-      );
-      return res.json({ models: free });
-    } catch (err) {
-      return res.status(502).json({
-        error: err instanceof Error ? err.message : "Nie udało się pobrać listy modeli OpenRouter",
-      });
-    }
   });
 
   app.get("/api/providers/ollama-tags", async (_req, res) => {
@@ -208,14 +312,20 @@ async function createApp() {
     if (!modelId || modelId.length > 160) {
       return res.status(400).json({ error: "Nieprawidłowy identyfikator modelu." });
     }
+
     const history: ChatHistoryMessage[] = rawHistory
       .filter(
-        (m): m is ChatHistoryMessage =>
+        (m) =>
           Boolean(m) &&
           (m.role === "user" || m.role === "assistant") &&
           typeof m.content === "string"
       )
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({
+        role: m.role as "user" | "assistant",
+        content: m.content as string,
+        attachments: validateAttachments(m.attachments),
+      }))
+      .filter((m) => m.content.trim().length > 0 || m.attachments.length > 0);
 
     if (history.length === 0) {
       return res.status(400).json({ error: "Historia rozmowy jest pusta." });
@@ -228,13 +338,16 @@ async function createApp() {
     }
 
     const abortController = new AbortController();
-    req.on("close", () => {
-      abortController.abort();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
     });
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
 
     try {
@@ -247,29 +360,83 @@ async function createApp() {
             },
           },
         });
-        const contents = history.map((msg) => ({
-          role: msg.role === "assistant" ? "model" : "user",
-          parts: [{ text: msg.content }],
-        }));
+        const contents = history.map((msg) => {
+          const parts: Array<
+            { text: string } | { inlineData: { mimeType: string; data: string } }
+          > = [];
+          for (const att of msg.attachments) {
+            if (att.kind === "image") {
+              parts.push({
+                inlineData: {
+                  mimeType: att.mimeType,
+                  data: att.base64Data,
+                },
+              });
+            }
+          }
+          const combinedText = buildTextWithFileAttachments(msg).trim();
+          parts.push({ text: combinedText || "(Załączono obraz)" });
+          return {
+            role: msg.role === "assistant" ? "model" : "user",
+            parts,
+          };
+        });
+
+        const geminiConfig: { systemInstruction?: string; abortSignal: AbortSignal } = {
+          abortSignal: abortController.signal,
+        };
+        if (systemPrompt) {
+          geminiConfig.systemInstruction = systemPrompt;
+        }
 
         const stream = await ai.models.generateContentStream({
           model: modelId,
           contents,
-          config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+          config: geminiConfig,
         });
 
-        let totalTokens = 0;
+        let inputTokens: number | null = null;
+        let outputTokens: number | null = null;
+        let totalTokens: number | null = null;
+        let emittedChars = 0;
+        let blockReason: string | undefined;
+
         for await (const chunk of stream) {
           if (abortController.signal.aborted) break;
           const text = chunk.text ?? "";
           if (text) {
+            emittedChars += text.length;
             sendSseEvent(res, { type: "delta", text });
           }
-          if (chunk.usageMetadata?.totalTokenCount) {
-            totalTokens = chunk.usageMetadata.totalTokenCount;
+          if (chunk.promptFeedback?.blockReason) {
+            blockReason = String(chunk.promptFeedback.blockReason);
+          }
+          if (chunk.usageMetadata) {
+            if (typeof chunk.usageMetadata.promptTokenCount === "number") {
+              inputTokens = chunk.usageMetadata.promptTokenCount;
+            }
+            if (typeof chunk.usageMetadata.candidatesTokenCount === "number") {
+              outputTokens = chunk.usageMetadata.candidatesTokenCount;
+            }
+            if (typeof chunk.usageMetadata.totalTokenCount === "number") {
+              totalTokens = chunk.usageMetadata.totalTokenCount;
+            }
           }
         }
-        sendSseEvent(res, { type: "done", tokens: totalTokens });
+        if (emittedChars === 0 && blockReason && !abortController.signal.aborted) {
+          sendSseEvent(res, {
+            type: "error",
+            status: 400,
+            message: `Odpowiedź zablokowana przez filtry bezpieczeństwa Gemini (${blockReason}).`,
+          });
+          return res.end();
+        }
+        sendSseEvent(res, {
+          type: "done",
+          tokens: totalTokens,
+          inputTokens,
+          outputTokens,
+        });
         res.write("data: [DONE]\n\n");
         return res.end();
       }
@@ -310,8 +477,8 @@ async function createApp() {
           return res.end();
         }
 
-        let inputTokens = 0;
-        let outputTokens = 0;
+        let inputTokens: number | null = null;
+        let outputTokens: number | null = null;
 
         await readUpstreamSse(
           upstream,
@@ -322,7 +489,9 @@ async function createApp() {
             }
             if (event.type === "message_start") {
               const msg = event.message as { usage?: { input_tokens?: number } } | undefined;
-              if (msg?.usage?.input_tokens) inputTokens = msg.usage.input_tokens;
+              if (typeof msg?.usage?.input_tokens === "number") {
+                inputTokens = msg.usage.input_tokens;
+              }
             }
             if (event.type === "content_block_delta") {
               const delta = event.delta as { type?: string; text?: string } | undefined;
@@ -332,22 +501,35 @@ async function createApp() {
             }
             if (event.type === "message_delta") {
               const usage = event.usage as { output_tokens?: number } | undefined;
-              if (usage?.output_tokens) outputTokens = usage.output_tokens;
+              if (typeof usage?.output_tokens === "number") {
+                outputTokens = usage.output_tokens;
+              }
             }
           },
           abortController.signal
         );
 
-        sendSseEvent(res, { type: "done", tokens: inputTokens + outputTokens });
+        const totalTokens =
+          inputTokens !== null && outputTokens !== null
+            ? inputTokens + outputTokens
+            : outputTokens ?? inputTokens;
+
+        sendSseEvent(res, {
+          type: "done",
+          tokens: totalTokens,
+          inputTokens,
+          outputTokens,
+        });
         res.write("data: [DONE]\n\n");
         return res.end();
       }
 
-      // OpenAI & OpenAI-compatible providers (openai, groq, openrouter, nvidia, mistral, ollama)
+      // OpenAI & OpenAI-compatible providers
       const endpoint = OPENAI_COMPAT_ENDPOINTS[provider];
+      const compatHistory = history.map(buildOpenAiCompatMessage);
       const messages = systemPrompt
-        ? [{ role: "system" as const, content: systemPrompt }, ...history]
-        : history;
+        ? [{ role: "system" as const, content: systemPrompt }, ...compatHistory]
+        : compatHistory;
 
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
@@ -366,7 +548,7 @@ async function createApp() {
         messages,
         stream: true,
       };
-      if (provider === "openai" || provider === "groq") {
+      if (provider === "openai" || provider === "groq" || provider === "openrouter") {
         payload.stream_options = { include_usage: true };
       }
 
@@ -395,7 +577,10 @@ async function createApp() {
         return res.end();
       }
 
-      let totalTokens = 0;
+      let inputTokens: number | null = null;
+      let outputTokens: number | null = null;
+      let totalTokens: number | null = null;
+
       await readUpstreamSse(
         upstream,
         (event) => {
@@ -415,16 +600,40 @@ async function createApp() {
             sendSseEvent(res, { type: "delta", text: delta });
           }
           const usage =
-            (event.usage as { total_tokens?: number } | undefined) ||
-            (event.x_groq as { usage?: { total_tokens?: number } } | undefined)?.usage;
-          if (usage?.total_tokens) {
-            totalTokens = usage.total_tokens;
+            (event.usage as {
+              prompt_tokens?: number;
+              completion_tokens?: number;
+              total_tokens?: number;
+            } | undefined) ||
+            (event.x_groq as {
+              usage?: {
+                prompt_tokens?: number;
+                completion_tokens?: number;
+                total_tokens?: number;
+              };
+            } | undefined)?.usage;
+
+          if (usage) {
+            if (typeof usage.prompt_tokens === "number") inputTokens = usage.prompt_tokens;
+            if (typeof usage.completion_tokens === "number") {
+              outputTokens = usage.completion_tokens;
+            }
+            if (typeof usage.total_tokens === "number") {
+              totalTokens = usage.total_tokens;
+            } else if (inputTokens !== null && outputTokens !== null) {
+              totalTokens = inputTokens + outputTokens;
+            }
           }
         },
         abortController.signal
       );
 
-      sendSseEvent(res, { type: "done", tokens: totalTokens });
+      sendSseEvent(res, {
+        type: "done",
+        tokens: totalTokens,
+        inputTokens,
+        outputTokens,
+      });
       res.write("data: [DONE]\n\n");
       return res.end();
     } catch (err) {

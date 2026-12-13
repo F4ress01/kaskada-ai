@@ -1,27 +1,20 @@
 import { useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { KeyRound, Search, X } from "lucide-react";
 import type { ApiKeys, ModelConfig, ModelFamily, SwitchMode } from "../types";
-import { hasKeyForProvider } from "../services/cascade";
+import { hasKeyForProvider, isModelReady } from "../services/cascade";
 import { ModelCard } from "./ModelCard";
 
 interface CascadePopoverProps {
   open: boolean;
+  disabled?: boolean;
   models: ModelConfig[];
   keys: ApiKeys;
   currentModelId: string | null;
-  readyCount: number;
   switchMode: SwitchMode;
   onChangeSwitchMode: (mode: SwitchMode) => void;
   onSelectModel: (modelId: string) => void;
   onClose: () => void;
-  onMove: (modelId: string, direction: -1 | 1) => void;
-  onToggle: (modelId: string) => void;
   onUnlock: (modelId: string) => void;
-  onChangeLimit: (modelId: string, limit: number) => void;
-  onApplyPreset: (limit: number) => void;
-  onApplyDefaults: () => void;
-  onResetQuotas: () => void;
-  onSyncFree: () => void;
   onOpenKeys: () => void;
 }
 
@@ -35,72 +28,82 @@ const FAMILY_FILTERS: Array<"Wszystkie" | ModelFamily> = [
 
 export function CascadePopover({
   open,
+  disabled = false,
   models,
   keys,
   currentModelId,
-  readyCount,
   switchMode,
   onChangeSwitchMode,
   onSelectModel,
   onClose,
-  onMove,
-  onToggle,
   onUnlock,
-  onChangeLimit,
-  onApplyPreset,
-  onApplyDefaults,
-  onResetQuotas,
-  onSyncFree,
   onOpenKeys,
 }: CascadePopoverProps) {
   const [familyFilter, setFamilyFilter] = useState<"Wszystkie" | ModelFamily>("Wszystkie");
+  const [query, setQuery] = useState("");
 
   const filteredModels = useMemo(() => {
-    if (familyFilter === "Wszystkie") return models;
-    return models.filter((m) => m.family === familyFilter);
-  }, [models, familyFilter]);
+    const q = query.trim().toLowerCase();
+    const list = models.filter((m) => {
+      if (familyFilter !== "Wszystkie" && m.family !== familyFilter) return false;
+      if (q) {
+        return (
+          m.name.toLowerCase().includes(q) ||
+          m.provider.toLowerCase().includes(q) ||
+          m.id.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+
+    const getPriority = (m: ModelConfig): number => {
+      if (isModelReady(m, keys)) return 0;
+      if (m.enabled && hasKeyForProvider(m.provider, keys) && m.exhausted) return 1;
+      return 2;
+    };
+
+    return [...list].sort((a, b) => getPriority(a) - getPriority(b));
+  }, [models, keys, familyFilter, query]);
 
   if (!open) return null;
 
   return (
-    <div className="c-cascade-popover">
-      <div className="c-popover-head">
-        <div>
-          <strong>Przełącznik modeli</strong>
-          <span className="c-muted-inline"> · {readyCount} gotowych</span>
-        </div>
-        <div className="c-popover-head-right">
-          <div className="c-segmented" role="group" aria-label="Tryb wyboru modelu">
+    <div className="model-popover" role="dialog" aria-label="Wybór modelu AI">
+      <div className="model-popover-head">
+        <span className="model-popover-title">Wybierz model</span>
+        <div className="model-popover-controls">
+          <div className="segmented-control" role="group" aria-label="Tryb przełączania">
             <button
               type="button"
+              disabled={disabled}
               className={switchMode === "manual" ? "active" : ""}
               onClick={() => onChangeSwitchMode("manual")}
-              title="Używa ręcznie wybranego modelu"
             >
-              Wybrany model
+              Ręczny
             </button>
             <button
               type="button"
+              disabled={disabled}
               className={switchMode === "cascade" ? "active" : ""}
               onClick={() => onChangeSwitchMode("cascade")}
-              title="Automatycznie przełącza na kolejny model po wyczerpaniu limitu"
+              title="Automatycznie przełącza na kolejny model po błędzie limitu"
             >
-              Auto-kaskada
+              Auto-fallback
             </button>
           </div>
           <button
             type="button"
-            className="c-icon-btn"
+            className="icon-btn"
             onClick={onClose}
-            aria-label="Zamknij panel modeli"
+            aria-label="Zamknij wybór modelu"
           >
             <X size={15} />
           </button>
         </div>
       </div>
 
-      <div className="c-filter-row">
-        <div className="c-segmented" role="tablist" aria-label="Filtruj według rodziny modeli">
+      <div className="model-popover-filters">
+        <div className="segmented-control" role="tablist" aria-label="Rodziny modeli">
           {FAMILY_FILTERS.map((fam) => (
             <button
               key={fam}
@@ -114,49 +117,45 @@ export function CascadePopover({
             </button>
           ))}
         </div>
-        <button type="button" className="c-text-btn" onClick={onOpenKeys}>
-          Klucze API
-        </button>
+
+        <div className="popover-search-box">
+          <Search size={13} />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Szukaj..."
+            aria-label="Szukaj modelu"
+          />
+        </div>
       </div>
 
-      <div className="c-presets">
-        <button type="button" onClick={() => onApplyPreset(250)}>
-          Test 250 tok
-        </button>
-        <button type="button" onClick={() => onApplyPreset(5000)}>
-          5 tys.
-        </button>
-        <button type="button" onClick={onApplyDefaults}>
-          Domyślne
-        </button>
-        <button type="button" onClick={onResetQuotas}>
-          Reset tokenów
-        </button>
-        <button type="button" onClick={onSyncFree}>
-          Odśwież :free
-        </button>
-      </div>
-
-      <div className="c-popover-models">
-        {filteredModels.map((model) => {
-          const globalIndex = models.findIndex((m) => m.id === model.id);
-          return (
+      <div className="model-popover-list">
+        {filteredModels.length === 0 ? (
+          <div className="model-popover-empty">Brak pasujących modeli.</div>
+        ) : (
+          filteredModels.map((model) => (
             <ModelCard
               key={model.id}
               model={model}
-              index={globalIndex}
-              totalCount={models.length}
               hasKey={hasKeyForProvider(model.provider, keys)}
               isActive={currentModelId === model.id}
-              switchMode={switchMode}
-              onSelect={onSelectModel}
-              onMove={onMove}
-              onToggle={onToggle}
-              onUnlock={onUnlock}
-              onChangeLimit={onChangeLimit}
+              onSelect={(id) => {
+                if (!disabled) onSelectModel(id);
+              }}
+              onUnlock={(id) => {
+                if (!disabled) onUnlock(id);
+              }}
             />
-          );
-        })}
+          ))
+        )}
+      </div>
+
+      <div className="model-popover-foot">
+        <button type="button" className="text-link-btn" onClick={onOpenKeys}>
+          <KeyRound size={13} />
+          <span>Zarządzaj kluczami API</span>
+        </button>
       </div>
     </div>
   );

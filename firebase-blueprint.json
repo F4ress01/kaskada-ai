@@ -1,0 +1,226 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Prywatny profil i preferencje zalogowanego użytkownika Kaskada AI.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID właściciela konta Firebase Auth.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Zweryfikowany adres e-mail użytkownika.",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nazwa wyświetlana użytkownika.",
+          "maxLength": 120
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Zdjęcie profilowe użytkownika (adres URL lub skompresowana miniatura Data URL).",
+          "maxLength": 24000
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "description": "Preferowany motyw interfejsu."
+        },
+        "switchMode": {
+          "type": "string",
+          "enum": ["manual", "cascade"],
+          "description": "Tryb przełączania modeli."
+        },
+        "selectedModelId": {
+          "type": "string",
+          "description": "Ostatnio wybrany model użytkownika.",
+          "maxLength": 160
+        },
+        "systemPrompt": {
+          "type": "string",
+          "description": "Domyślna instrukcja systemowa użytkownika.",
+          "maxLength": 8000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Czas utworzenia profilu."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Czas ostatniej aktualizacji profilu."
+        }
+      },
+      "required": ["ownerId", "email", "displayName", "theme", "switchMode", "selectedModelId", "systemPrompt", "createdAt", "updatedAt"]
+    },
+    "UserApiKeys": {
+      "title": "UserApiKeys",
+      "description": "Izolowane klucze API dostawców AI przypisane wyłącznie do właściciela konta.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "openai": { "type": "string", "maxLength": 512 },
+        "anthropic": { "type": "string", "maxLength": 512 },
+        "gemini": { "type": "string", "maxLength": 512 },
+        "groq": { "type": "string", "maxLength": 512 },
+        "openrouter": { "type": "string", "maxLength": 512 },
+        "nvidia": { "type": "string", "maxLength": 512 },
+        "mistral": { "type": "string", "maxLength": 512 },
+        "ollamaEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "openai", "anthropic", "gemini", "groq", "openrouter", "nvidia", "mistral", "ollamaEnabled", "createdAt", "updatedAt"]
+    },
+    "ThreadGroup": {
+      "title": "ThreadGroup",
+      "description": "Folder / grupa organizująca rozmowy użytkownika.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "createdAt", "updatedAt"]
+    },
+    "SystemPromptPreset": {
+      "title": "SystemPromptPreset",
+      "description": "Zapisany szablon instrukcji systemowej.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "prompt", "createdAt", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Metadane wątku rozmowy użytkownika (nazwa, przypisanie do grupy).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "groupId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "clientUpdatedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "groupId", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Pojedyncza wiadomość lub porównanie modeli wewnątrz wątku (bez binarnych blobów obrazów).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderIndex": { "type": "number" },
+        "kind": {
+          "type": "string",
+          "enum": ["user", "assistant", "assistant-compare", "system-switch", "system-error"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "meta": { "type": "object" },
+        "attachments": { "type": "array" },
+        "comparisons": { "type": "array" },
+        "selectedCompareId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "threadId", "orderIndex", "kind", "content", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Prywatny dokument profilu użytkownika."
+    },
+    "/users/{userId}/secrets/{secretId}": {
+      "schema": { "$ref": "#/entities/UserApiKeys" },
+      "description": "Izolowane klucze API dostawców AI właściciela konta."
+    },
+    "/users/{userId}/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ThreadGroup" },
+      "description": "Grupy / foldery rozmów użytkownika."
+    },
+    "/users/{userId}/presets/{presetId}": {
+      "schema": { "$ref": "#/entities/SystemPromptPreset" },
+      "description": "Zapisane instrukcje systemowe użytkownika."
+    },
+    "/users/{userId}/threads/{threadId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Rozmowy należące do użytkownika."
+    },
+    "/users/{userId}/threads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Wiadomości należące do konkretnej rozmowy użytkownika."
+    }
+  }
+}

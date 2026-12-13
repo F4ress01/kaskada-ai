@@ -1,10 +1,50 @@
-import { Fragment, useState, type ReactNode } from "react";
-import { Check, Copy, PanelRightOpen } from "lucide-react";
+import { useState, Fragment } from "react";
+import { Play, Terminal, X, Check, Copy, PanelRightOpen, Loader2 } from "lucide-react";
 import type { ArtifactItem } from "../types";
+
+declare global {
+  interface Window {
+    loadPyodide: (config?: { indexURL?: string }) => Promise<{
+      runPythonAsync: (code: string) => Promise<unknown>;
+      setStdout: (options: { batched: (text: string) => void }) => void;
+      setStderr: (options: { batched: (text: string) => void }) => void;
+    }>;
+  }
+}
+
+let pyodideInstance: Promise<any> | null = null;
+function getPyodide() {
+  if (!pyodideInstance) {
+    if (typeof window === "undefined") return Promise.reject(new Error("Brak okna przeglądarki"));
+    pyodideInstance = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js";
+      script.async = true;
+      script.onload = async () => {
+        try {
+          const py = await window.loadPyodide({
+            indexURL: "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/",
+          });
+          resolve(py);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      script.onerror = () => reject(new Error("Nie udało się pobrać środowiska Pyodide."));
+      document.head.appendChild(script);
+    });
+  }
+  return pyodideInstance;
+}
 
 export function isPreviewableLang(lang: string): boolean {
   const l = lang.toLowerCase();
   return l === "html" || l === "svg" || l === "htm";
+}
+
+export function isRunnableLang(lang: string): boolean {
+  const l = lang.toLowerCase();
+  return l === "python" || l === "py" || l === "javascript" || l === "js" || l === "ts" || l === "typescript";
 }
 
 export function extractLatestArtifact(text: string): ArtifactItem | null {
@@ -24,16 +64,20 @@ export function extractLatestArtifact(text: string): ArtifactItem | null {
   return null;
 }
 
-function CodeBlock({
-  lang,
-  code,
-  onOpenArtifact,
-}: {
+interface CodeBlockProps {
   lang: string;
   code: string;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
-}) {
+}
+
+function CodeBlock({ lang, code, onOpenArtifact }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [output, setOutput] = useState<string | null>(null);
+
+  const l = lang.toLowerCase();
+  const canRun = isRunnableLang(l);
+  const canArtifact = Boolean(onOpenArtifact && code.length > 20);
 
   const handleCopy = async () => {
     try {
@@ -41,21 +85,87 @@ function CodeBlock({
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // ignore clipboard errors
+      // ignore
     }
   };
 
-  const canArtifact = Boolean(onOpenArtifact && code.length > 20);
+  const handleRun = async () => {
+    if (running) return;
+    setRunning(true);
+    setOutput("");
+
+    try {
+      if (l === "python" || l === "py") {
+        const py = await getPyodide();
+        let logs = "";
+        py.setStdout({
+          batched: (msg: string) => {
+            logs += `${msg}\n`;
+            setOutput(logs.trim());
+          },
+        });
+        py.setStderr({
+          batched: (msg: string) => {
+            logs += `[Błąd] ${msg}\n`;
+            setOutput(logs.trim());
+          },
+        });
+
+        const result = await py.runPythonAsync(code);
+        if (result !== undefined && !logs) {
+          setOutput(String(result));
+        } else if (!logs) {
+          setOutput("(Wykonano pomyślnie bez wyników w konsoli)");
+        }
+      } else if (l === "javascript" || l === "js") {
+        const logs: string[] = [];
+        const customConsole = {
+          log: (...args: unknown[]) => logs.push(args.map((a) => String(a)).join(" ")),
+          error: (...args: unknown[]) => logs.push(`[Błąd] ${args.map((a) => String(a)).join(" ")}`),
+          warn: (...args: unknown[]) => logs.push(`[Ostrzeżenie] ${args.map((a) => String(a)).join(" ")}`),
+        };
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-implied-eval
+          const fn = new Function("console", code);
+          const res = fn(customConsole);
+          if (res !== undefined && logs.length === 0) {
+            logs.push(String(res));
+          }
+          setOutput(logs.join("\n") || "(Wykonano pomyślnie)");
+        } catch (err) {
+          setOutput(err instanceof Error ? `Błąd wykonania: ${err.message}` : "Nieznany błąd JS");
+        }
+      } else {
+        setOutput("Wykonanie TypeScript jest wspierane bezpośrednio po kompilacji JS.");
+      }
+    } catch (err) {
+      setOutput(err instanceof Error ? `Błąd: ${err.message}` : "Błąd wykonania kodu");
+    } finally {
+      setRunning(false);
+    }
+  };
 
   return (
     <div className="code-block">
       <div className="code-block-head">
         <span className="code-block-lang font-mono">{lang}</span>
         <div className="code-block-actions">
-          {canArtifact && (
+          {canRun && (
             <button
               type="button"
               className="code-action-btn is-accent"
+              onClick={() => void handleRun()}
+              disabled={running}
+              title="Uruchom kod w przeglądarce"
+            >
+              {running ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+              <span>{running ? "Uruchamianie..." : "Uruchom"}</span>
+            </button>
+          )}
+          {canArtifact && (
+            <button
+              type="button"
+              className="code-action-btn"
               onClick={() =>
                 onOpenArtifact?.({
                   id: `${lang}-${code.length}`,
@@ -80,6 +190,26 @@ function CodeBlock({
       <pre>
         <code className="font-mono">{code}</code>
       </pre>
+
+      {output !== null && (
+        <div className="code-output-box">
+          <div className="code-output-head">
+            <Terminal size={12} />
+            <span>Wynik wykonania ({lang}):</span>
+            <button
+              type="button"
+              className="icon-btn-xs"
+              onClick={() => setOutput(null)}
+              aria-label="Zamknij wynik"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <pre className="code-output-pre font-mono">
+            <code>{output}</code>
+          </pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -93,7 +223,7 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   const tokens = text.split(
     /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g
   );
@@ -143,9 +273,9 @@ function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
 }
 
-function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
+function renderMarkdownTextBlock(text: string, keyPrefix: string): React.ReactNode {
   const lines = text.split("\n");
-  const elements: ReactNode[] = [];
+  const elements: React.ReactNode[] = [];
   let i = 0;
 
   while (i < lines.length) {
@@ -157,7 +287,6 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
       continue;
     }
 
-    // Markdown Table
     if (
       trimmed.includes("|") &&
       i + 1 < lines.length &&
@@ -197,7 +326,6 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
       continue;
     }
 
-    // Headings (# to ####)
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -210,14 +338,12 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
       continue;
     }
 
-    // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       elements.push(<hr key={`${keyPrefix}-hr-${i}`} className="md-hr" />);
       i++;
       continue;
     }
 
-    // Blockquote
     if (trimmed.startsWith(">")) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith(">")) {
@@ -234,7 +360,6 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
       continue;
     }
 
-    // Unordered & Task Lists
     if (/^[-*+]\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
@@ -261,7 +386,6 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
       continue;
     }
 
-    // Ordered list
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
@@ -278,7 +402,6 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): ReactNode {
       continue;
     }
 
-    // Paragraph
     const paraLines: string[] = [];
     while (
       i < lines.length &&

@@ -279,6 +279,93 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  app.post("/api/models/fetch", async (req: Request, res: Response) => {
+    const { provider, apiKey } = (req.body || {}) as { provider?: string; apiKey?: string };
+    const key = typeof apiKey === "string" ? apiKey.trim() : "";
+    if (!provider || !key) {
+      return res.status(400).json({ error: "Brak dostawcy lub klucza API." });
+    }
+
+    try {
+      if (provider === "openai") {
+        const upstream = await fetch("https://api.openai.com/v1/models", {
+          headers: { Authorization: `Bearer ${key}` },
+        });
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ error: "Nie udało się pobrać modeli z OpenAI (sprawdź klucz)." });
+        }
+        const json = (await upstream.json()) as { data?: Array<{ id: string }> };
+        const list = (json.data ?? [])
+          .map((m) => m.id)
+          .filter((id) => id.includes("gpt") || id.includes("o1") || id.includes("o3") || id.includes("o4"))
+          .sort();
+        return res.json({ models: list.length > 0 ? list : (json.data ?? []).map((m) => m.id).slice(0, 40) });
+      }
+
+      if (provider === "anthropic") {
+        // Anthropic doesn't have a public models list endpoint, return standard recommended set
+        return res.json({
+          models: [
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-sonnet-latest",
+            "claude-3-5-haiku-latest",
+            "claude-3-opus-latest",
+          ],
+        });
+      }
+
+      if (provider === "openrouter") {
+        const upstream = await fetch("https://openrouter.ai/api/v1/models", {
+          headers: { Authorization: `Bearer ${key}` },
+        });
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ error: "Nie udało się pobrać modeli z OpenRouter." });
+        }
+        const json = (await upstream.json()) as { data?: Array<{ id: string; name?: string }> };
+        const list = (json.data ?? []).map((m) => m.id).slice(0, 80);
+        return res.json({ models: list });
+      }
+
+      if (provider === "groq") {
+        const upstream = await fetch("https://api.groq.com/openai/v1/models", {
+          headers: { Authorization: `Bearer ${key}` },
+        });
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({ error: "Nie udało się pobrać modeli z Groq." });
+        }
+        const json = (await upstream.json()) as { data?: Array<{ id: string }> };
+        const list = (json.data ?? []).map((m) => m.id);
+        return res.json({ models: list });
+      }
+
+      if (provider === "nvidia") {
+        return res.json({
+          models: [
+            "deepseek-ai/deepseek-v4.1-flash",
+            "meta/llama-3.3-70b-instruct",
+            "mistralai/mixtral-8x22b-instruct-v0.1",
+          ],
+        });
+      }
+
+      if (provider === "mistral") {
+        return res.json({
+          models: ["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
+        });
+      }
+
+      if (provider === "gemini") {
+        return res.json({
+          models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.5-flash-lite"],
+        });
+      }
+
+      return res.json({ models: [] });
+    } catch {
+      return res.status(500).json({ error: "Błąd podczas łączenia z API dostawcy." });
+    }
+  });
+
   app.get("/api/providers/ollama-tags", async (_req, res) => {
     try {
       const upstream = await fetch("http://127.0.0.1:11434/api/tags", {

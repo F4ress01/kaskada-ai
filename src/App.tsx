@@ -30,11 +30,13 @@ import {
   Trash2,
   UserCog,
   X,
+  Github,
 } from "lucide-react";
 import {
   AccountSettingsModal,
   type AccountSettingsSection,
 } from "./components/AccountSettingsModal";
+import { GitHubManagerModal } from "./components/GitHubManagerModal";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { CascadePopover } from "./components/CascadePopover";
 import { extractLatestArtifact, MarkdownContent } from "./components/MarkdownContent";
@@ -195,6 +197,7 @@ export function App() {
   const [systemPromptOpen, setSystemPromptOpen] = useState(false);
   const [presetTitleDraft, setPresetTitleDraft] = useState("");
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [accountSettingsSection, setAccountSettingsSection] =
     useState<AccountSettingsSection>("account");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -2182,7 +2185,21 @@ export function App() {
           )}
         </div>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-footer flex flex-col gap-2">
+          <button
+            type="button"
+            className="w-full py-2 px-3 rounded-xl bg-[#2b2d31]/50 hover:bg-[#2b2d31] text-gray-300 hover:text-white text-xs font-medium flex items-center gap-2.5 transition border border-[#2b2d31]"
+            onClick={() => setGithubModalOpen(true)}
+          >
+            <div className="w-6 h-6 rounded-lg bg-purple-600/20 text-purple-400 flex items-center justify-center shrink-0">
+              <Github size={14} />
+            </div>
+            <div className="text-left flex-1 truncate">
+              <div className="font-medium text-white truncate">GitHub Repozytoria</div>
+              <div className="text-[10px] text-gray-400 truncate">Przeglądaj, edytuj i twórz repo</div>
+            </div>
+          </button>
+
           <button
             type="button"
             className="sidebar-account-btn"
@@ -2821,6 +2838,11 @@ export function App() {
         onClose={() => setAccountSettingsOpen(false)}
         onSaveKeys={handleSaveKeys}
         onDetectOllama={handleDetectOllama}
+      />
+
+      <GitHubManagerModal
+        isOpen={githubModalOpen}
+        onClose={() => setGithubModalOpen(false)}
       />
     </div>
   );

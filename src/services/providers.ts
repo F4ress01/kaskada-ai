@@ -498,13 +498,27 @@ export async function fetchOllamaLocalModels(): Promise<string[]> {
           err.status
         );
       }
-      throw err;
     }
   }
 
-  throw new ProviderApiError(
-    isRemoteHost
-      ? "Nie wykryto lokalnej Ollamy (localhost:11434). W wersji webowej przeglądarka wymaga OLLAMA_ORIGINS=\"*\" po stronie Ollamy."
-      : "Brak połączenia z lokalną Ollamą (localhost:11434)."
-  );
+  throw new ProviderApiError("Brak połączenia z lokalną Ollamą (localhost:11434).");
+}
+
+export async function fetchAvailableModels(
+  provider: string,
+  apiKey: string
+): Promise<string[]> {
+  const res = await fetch("/api/models/fetch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, apiKey }),
+  });
+  const json = await safeParseJson<{ models?: string[]; error?: string }>(res);
+  if (!res.ok) {
+    throw new ProviderApiError(json?.error || `Błąd pobierania modeli (HTTP ${res.status})`, res.status);
+  }
+  if (json && Array.isArray(json.models)) {
+    return json.models;
+  }
+  return [];
 }

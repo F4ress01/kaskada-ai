@@ -17,6 +17,12 @@ import {
   X,
 } from "lucide-react";
 import type { ApiKeys } from "../types";
+import {
+  getSavedGitHubAccounts,
+  getStoredGitHubToken,
+  subscribeGitHubTokenChange,
+  type SavedGitHubAccount,
+} from "../services/githubService";
 
 export type AccountSettingsSection = "account" | "keys";
 
@@ -33,7 +39,7 @@ interface AccountSettingsModalProps {
   theme: "dark" | "light";
   onChangeTheme: (theme: "dark" | "light") => void;
   onSignInGoogle: () => Promise<void>;
-  onSignInGithub: () => Promise<void>;
+  onSignInGithub: (forceSwitch?: boolean) => Promise<void>;
   onSignInEmail: (email: string, password: string) => Promise<void>;
   onRegisterEmail: (email: string, password: string, displayName: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
@@ -45,6 +51,7 @@ interface AccountSettingsModalProps {
   onClose: () => void;
   onSaveKeys: (keys: ApiKeys) => void;
   onDetectOllama: () => Promise<void>;
+  onOpenGithubManager?: () => void;
 }
 
 interface ProviderFieldConfig {
@@ -62,7 +69,7 @@ const PROVIDER_FIELDS: ProviderFieldConfig[] = [
     key: "openai",
     id: "keyOpenAI",
     label: "OpenAI",
-    hint: "GPT-4.1, GPT-4o, o4-mini",
+    hint: "GPT-6.2 Sol, GPT-6 Luna",
     placeholder: "sk-proj-...",
     docsUrl: "https://platform.openai.com/api-keys",
     group: "primary",
@@ -71,7 +78,7 @@ const PROVIDER_FIELDS: ProviderFieldConfig[] = [
     key: "anthropic",
     id: "keyAnthropic",
     label: "Anthropic",
-    hint: "Claude Sonnet 4, 3.7 Sonnet, Haiku",
+    hint: "Claude Opus 5.5, Sonnet 5.5, Haiku 5.5",
     placeholder: "sk-ant-...",
     docsUrl: "https://console.anthropic.com/settings/keys",
     group: "primary",
@@ -232,6 +239,7 @@ export function AccountSettingsModal({
   onClose,
   onSaveKeys,
   onDetectOllama,
+  onOpenGithubManager,
 }: AccountSettingsModalProps) {
   const [section, setSection] = useState<AccountSettingsSection>(initialSection);
   const [keyGroupTab, setKeyGroupTab] = useState<"primary" | "secondary">("primary");
@@ -261,6 +269,17 @@ export function AccountSettingsModal({
   const [needsPasswordReauth, setNeedsPasswordReauth] = useState(false);
   const [emailChanging, setEmailChanging] = useState(false);
   const [emailChangeStatus, setEmailChangeStatus] = useState("");
+  const [githubToken, setGithubToken] = useState<string>(() => getStoredGitHubToken());
+  const [savedGithubAccounts, setSavedGithubAccounts] = useState<SavedGitHubAccount[]>(() =>
+    getSavedGitHubAccounts()
+  );
+
+  useEffect(() => {
+    return subscribeGitHubTokenChange(() => {
+      setGithubToken(getStoredGitHubToken());
+      setSavedGithubAccounts(getSavedGitHubAccounts());
+    });
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -279,6 +298,8 @@ export function AccountSettingsModal({
       setCurrentPasswordDraft("");
       setNeedsPasswordReauth(false);
       setEmailChangeStatus("");
+      setGithubToken(getStoredGitHubToken());
+      setSavedGithubAccounts(getSavedGitHubAccounts());
     }
   }, [open, initialKeys, initialSection, profileName, profilePhotoUrl]);
 
@@ -300,6 +321,10 @@ export function AccountSettingsModal({
   const hasPasswordProvider = Boolean(
     user?.providerData?.some((p) => p.providerId === "password")
   );
+  const hasGithubProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === "github.com")
+  );
+  const activeGithubAccount = savedGithubAccounts.find((a) => a.token === githubToken);
 
   const handleDetectOllama = async () => {
     setOllamaStatus("Sprawdzanie localhost:11434...");
@@ -569,15 +594,29 @@ export function AccountSettingsModal({
                           "Klucze API, profil, rozmowy i grupy zapisują się na koncie."}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void onSignOut()}
-                      disabled={authBusy}
-                    >
-                      <LogOut size={13} />
-                      <span>{authBusy ? "Wylogowywanie..." : "Wyloguj"}</span>
-                    </button>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {hasGithubProvider && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void onSignInGithub(true)}
+                          disabled={authBusy}
+                          title="Zaloguj na inne konto GitHub"
+                        >
+                          <RefreshCw size={13} />
+                          <span>Zmień konto</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void onSignOut()}
+                        disabled={authBusy}
+                      >
+                        <LogOut size={13} />
+                        <span>{authBusy ? "Wylogowywanie..." : "Wyloguj"}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {!user.emailVerified && (
@@ -952,6 +991,38 @@ export function AccountSettingsModal({
                 </button>
               </div>
             </div>
+
+            {onOpenGithubManager && (
+              <div className="settings-section">
+                <div className="settings-row-between">
+                  <div>
+                    <strong>Repozytoria GitHub</strong>
+                    <div className="settings-row-sub">
+                      {githubToken
+                        ? activeGithubAccount
+                          ? `Aktywne konto: @${activeGithubAccount.login}${
+                              savedGithubAccounts.length > 1
+                                ? ` (zapisanych kont: ${savedGithubAccounts.length})`
+                                : ""
+                            }`
+                          : "Konto GitHub połączone do pracy z repozytoriami."
+                        : "Brak połączonego konta do commitów i PR-ów."}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      onClose();
+                      onOpenGithubManager();
+                    }}
+                  >
+                    <GithubMark />
+                    <span>{githubToken ? "Zmień konto GitHub" : "Połącz GitHub"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <>

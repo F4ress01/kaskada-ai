@@ -1,8 +1,21 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
+import { buildApiUrl, getConfiguredApiBaseUrl, isStaticPagesHostWithoutApi } from "./apiBase";
 import { classifyProviderError, ProviderApiError } from "./errors";
 import { readSse } from "./sse";
 
 export { ProviderApiError };
+
+const MISSING_PAGES_API_MESSAGE =
+  "Aplikacja działa na GitHub Pages bez skonfigurowanego adresu backendu API (VITE_API_BASE_URL). Uruchom serwer proxy (server.ts) na zewnętrznym hostingu i ustaw zmienną repozytorium VITE_API_BASE_URL w GitHub Actions.";
+
+function isMissingPagesBackendResponse(res: Response, expectedContentType: string): boolean {
+  if (typeof window === "undefined") return false;
+  if (!isStaticPagesHostWithoutApi(window.location.hostname, getConfiguredApiBaseUrl())) {
+    return false;
+  }
+  const contentType = res.headers.get("content-type") || "";
+  return res.status === 404 || res.status === 405 || !contentType.includes(expectedContentType);
+}
 
 export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
@@ -283,7 +296,7 @@ export async function streamFromModel({
 
   const providerKey = model.provider === "ollama" ? "" : keys[model.provider];
 
-  const res = await fetch("/api/chat/stream", {
+  const res = await fetch(buildApiUrl("/api/chat/stream"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -299,6 +312,9 @@ export async function streamFromModel({
   });
 
   if (!res.ok) {
+    if (isMissingPagesBackendResponse(res, "text/event-stream")) {
+      throw new ProviderApiError(MISSING_PAGES_API_MESSAGE, res.status);
+    }
     const errJson = await safeParseJson<{ error?: string }>(res);
     throw new ProviderApiError(
       errJson?.error || `Błąd serwera (HTTP ${res.status})`,
@@ -308,6 +324,12 @@ export async function streamFromModel({
 
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("text/event-stream")) {
+    if (
+      typeof window !== "undefined" &&
+      isStaticPagesHostWithoutApi(window.location.hostname, getConfiguredApiBaseUrl())
+    ) {
+      throw new ProviderApiError(MISSING_PAGES_API_MESSAGE);
+    }
     throw new ProviderApiError(
       "Serwer proxy czatu nie odpowiedział strumieniem SSE. Odśwież stronę lub sprawdź połączenie."
     );
@@ -387,7 +409,10 @@ export async function fetchOllamaLocalModels(): Promise<string[]> {
     window.location.hostname !== "127.0.0.1";
 
   try {
-    const res = await fetch("/api/providers/ollama-tags");
+    const res = await fetch(buildApiUrl("/api/providers/ollama-tags"));
+    if (isMissingPagesBackendResponse(res, "application/json")) {
+      throw new ProviderApiError(MISSING_PAGES_API_MESSAGE, res.status);
+    }
     const json = await safeParseJson<{ models?: string[]; error?: string }>(res);
     if (res.ok && json && Array.isArray(json.models)) {
       return json.models;
@@ -397,6 +422,9 @@ export async function fetchOllamaLocalModels(): Promise<string[]> {
     }
   } catch (err) {
     if (err instanceof ProviderApiError) {
+      if (err.message === MISSING_PAGES_API_MESSAGE) {
+        throw err;
+      }
       if (isRemoteHost) {
         throw new ProviderApiError(
           "Nie wykryto lokalnej Ollamy na porcie 11434. W wersji chmurowej uruchom Ollamę z OLLAMA_ORIGINS=\"*\" lub uruchom aplikację lokalnie.",
@@ -413,11 +441,14 @@ export async function fetchAvailableModels(
   provider: string,
   apiKey: string
 ): Promise<string[]> {
-  const res = await fetch("/api/models/fetch", {
+  const res = await fetch(buildApiUrl("/api/models/fetch"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ provider, apiKey }),
   });
+  if (isMissingPagesBackendResponse(res, "application/json")) {
+    throw new ProviderApiError(MISSING_PAGES_API_MESSAGE, res.status);
+  }
   const json = await safeParseJson<{ models?: string[]; error?: string }>(res);
   if (!res.ok) {
     throw new ProviderApiError(json?.error || `Błąd pobierania modeli (HTTP ${res.status})`, res.status);

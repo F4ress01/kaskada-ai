@@ -130,4 +130,5 @@ export interface ArtifactItem {
   title: string;
   lang: string;
   code: string;
+  mode?: "preview" | "test" | "code";
 }

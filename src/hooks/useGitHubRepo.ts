@@ -1,31 +1,54 @@
-import { useEffect,useState } from "react";
-import { fetchRepoTree,getStoredGitHubToken } from "../services/githubService";
+import { useCallback, useEffect, useState } from "react";
+import {
+  fetchRepoTree,
+  getStoredGitHubToken,
+  subscribeGitHubTokenChange,
+} from "../services/githubService";
 
 /** Aktywne repozytorium czatu i lista jego plików. */
 export function useGitHubRepo() {
   const [selectedGithubRepo, setSelectedGithubRepo] = useState<string>(
     () => localStorage.getItem("kaskada_active_github_repo") || ""
   );
+  const [githubToken, setGithubToken] = useState<string>(() => getStoredGitHubToken());
   const [repoFilesList, setRepoFilesList] = useState<string[]>([]);
   const [repoFilesPickerOpen, setRepoFilesPickerOpen] = useState(false);
   const [repoFilesFilter, setRepoFilesFilter] = useState("");
   const [loadingRepoFile, setLoadingRepoFile] = useState(false);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+
+  const refreshRepoTree = useCallback(() => {
+    setRefreshTrigger((n) => n + 1);
+  }, []);
 
   useEffect(() => {
-    const token = getStoredGitHubToken();
-    if (token && selectedGithubRepo) {
+    return subscribeGitHubTokenChange(() => {
+      setGithubToken(getStoredGitHubToken());
+    });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (githubToken && selectedGithubRepo) {
       const parts = selectedGithubRepo.split("/");
       if (parts.length === 2) {
-        fetchRepoTree(token, parts[0], parts[1])
+        fetchRepoTree(githubToken, parts[0], parts[1])
           .then((tree) => {
-            if (tree.length > 0) setRepoFilesList(tree);
+            if (!cancelled) setRepoFilesList(tree);
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!cancelled) setRepoFilesList([]);
+          });
+      } else {
+        setRepoFilesList([]);
       }
     } else {
       setRepoFilesList([]);
     }
-  }, [selectedGithubRepo]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedGithubRepo, githubToken, refreshTrigger]);
 
   return {
     selectedGithubRepo,
@@ -38,5 +61,6 @@ export function useGitHubRepo() {
     setRepoFilesFilter,
     loadingRepoFile,
     setLoadingRepoFile,
+    refreshRepoTree,
   };
 }

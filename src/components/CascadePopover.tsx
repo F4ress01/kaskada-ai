@@ -234,7 +234,7 @@ export function CascadePopover({
 
       {(available || fetchError) && (
         <div className="max-h-32 overflow-y-auto px-3 py-2 border-t border-[var(--border)] text-xs font-mono">
-          {fetchError && <p className="text-red-300">{fetchError}</p>}
+          {fetchError && <p className="gh-text-danger">{fetchError}</p>}
           {available && candidates.length === 0 && <p>Brak nowych modeli dla tego wyszukiwania.</p>}
           {candidates.slice(0, 50).map((m) => (
             <button

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
+import { isOriginAllowed, parseAllowedOrigins } from "./src/services/cors.ts";
 import { readSse } from "./src/services/sse.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -258,6 +259,22 @@ async function createApp() {
   const app = express();
   app.use(express.json({ limit: "16mb" }));
 
+  const allowedOrigins = parseAllowedOrigins(process.env.CORS_ORIGIN || process.env.ALLOWED_ORIGINS);
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    res.setHeader("Vary", "Origin");
+    if (origin && isOriginAllowed(origin, allowedOrigins, process.env.APP_URL)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-provider-key");
+      res.setHeader("Access-Control-Max-Age", "86400");
+    }
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+    return next();
+  });
+
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
   });
@@ -282,7 +299,6 @@ async function createApp() {
           .json({ error: `Nie udało się pobrać modeli od ${provider} (sprawdź klucz).` });
       }
       return res.json({ models: source.pick(await upstream.json()).sort() });
-      return res.json({ models: [] });
     } catch {
       return res.status(500).json({ error: "Błąd podczas łączenia z API dostawcy." });
     }

@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef } from "react";
 import { QUICK_FAMILIES } from "../../data/models";
 import {
 ArrowUp,
@@ -19,6 +20,7 @@ import {
 isModelReady
 } from "../../services/cascade";
 import { formatBytes } from "../../utils/attachments";
+import { estimateThreadContextTokens, formatContextTokensLabel } from "../../utils/chat";
 import {
 saveSystemPrompt
 } from "../../utils/storage";
@@ -26,9 +28,49 @@ import type { AppController } from "../../hooks/useAppController";
 
 
 export function Composer({ app }: { app: AppController }) {
-  const { addRepoFileAttachment, setAttachmentNotice, attachmentNotice, modelMenuOpen, setModelMenuOpen, systemPromptOpen, setSystemPromptOpen, presetTitleDraft, setPresetTitleDraft, setGithubModalOpen, selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen, setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile, compareMode, setCompareMode, compareModelIds, pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, usage, keys, models, setModels, switchMode, setSwitchMode, systemPrompt, setSystemPrompt, prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, readyModels, currentModel, allPresets, scheduleCloudPrefSync, openAccountSettings, handleSavePreset, handleDeletePreset, handleApplyPreset, handleSelectModel, handleQuickFamilySwitch, handleUnlockModel, handleFetchModels, handleFilesAdded, handlePaste, handleDrop, handleToggleCompareModel, handleSubmit, handleKeyDown } = app;
+  const { addRepoFileAttachment, setAttachmentNotice, attachmentNotice, modelMenuOpen, setModelMenuOpen, systemPromptOpen, setSystemPromptOpen, presetTitleDraft, setPresetTitleDraft, setGithubModalOpen, selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen, setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile, compareMode, setCompareMode, compareModelIds, pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, usage, keys, models, setModels, switchMode, setSwitchMode, systemPrompt, setSystemPrompt, messages, prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, readyModels, currentModel, allPresets, scheduleCloudPrefSync, openAccountSettings, handleSavePreset, handleDeletePreset, handleApplyPreset, handleSelectModel, handleQuickFamilySwitch, handleUnlockModel, handleFetchModels, handleFilesAdded, handlePaste, handleDrop, handleToggleCompareModel, handleSubmit, handleKeyDown } = app;
+  const composerWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const contextTokens = useMemo(
+    () =>
+      estimateThreadContextTokens({
+        messages,
+        systemPrompt,
+        pendingAttachments,
+        promptDraft: prompt,
+      }),
+    [messages, systemPrompt, pendingAttachments, prompt]
+  );
+
+  useEffect(() => {
+    if (!modelMenuOpen && !systemPromptOpen && !repoFilesPickerOpen) return;
+
+    const handleKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setModelMenuOpen(false);
+        setSystemPromptOpen(false);
+        setRepoFilesPickerOpen(false);
+      }
+    };
+
+    const handleOutside = (e: MouseEvent) => {
+      if (composerWrapRef.current && !composerWrapRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+        setSystemPromptOpen(false);
+        setRepoFilesPickerOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKey);
+    document.addEventListener("mousedown", handleOutside);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      document.removeEventListener("mousedown", handleOutside);
+    };
+  }, [modelMenuOpen, systemPromptOpen, repoFilesPickerOpen, setModelMenuOpen, setSystemPromptOpen, setRepoFilesPickerOpen]);
+
   return (
-    <div className="composer-wrap">
+    <div className="composer-wrap" ref={composerWrapRef}>
       <CascadePopover
         open={modelMenuOpen && !isBusy}
         disabled={isBusy}
@@ -229,33 +271,32 @@ export function Composer({ app }: { app: AppController }) {
         )}
 
         {selectedGithubRepo && (
-          <div className="flex items-center justify-between px-3 py-1.5 bg-white/5 border-b border-[var(--border)] text-xs font-mono text-[var(--text-muted)]">
-            <div className="flex items-center gap-2 truncate">
-              <Github size={13} className="shrink-0 text-[var(--text)]" />
-              <span>Aktywne repo:</span>
+          <div className="composer-repo-strip font-mono">
+            <div className="composer-repo-info">
+              <Github size={12} className="shrink-0" />
               <button
                 type="button"
                 onClick={() => setGithubModalOpen(true)}
-                className="font-medium text-[var(--text)] hover:underline truncate"
+                className="composer-repo-name"
                 title="Kliknij, aby zmienić lub zarządzać plikami w tym repozytorium"
               >
                 {selectedGithubRepo}
               </button>
               {repoFilesList.length > 0 && (
-                <span className="text-[10px] bg-white/5 px-1.5 py-0.5 rounded text-[var(--text-muted)]">
+                <span className="composer-repo-count">
                   {repoFilesList.length} plików
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="composer-repo-actions">
               {repoFilesList.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setRepoFilesPickerOpen((v) => !v)}
-                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[var(--text)] text-[11px] font-medium transition"
+                  className="composer-repo-attach-btn"
                   title="Wybierz plik z repozytorium, aby załączyć jego zawartość do czatu"
                 >
-                  {loadingRepoFile ? "Wczytywanie..." : "Załącz plik z repo"}
+                  {loadingRepoFile ? "Wczytywanie..." : "Plik z repo"}
                 </button>
               )}
               <button
@@ -265,8 +306,9 @@ export function Composer({ app }: { app: AppController }) {
                   localStorage.removeItem("kaskada_active_github_repo");
                   setRepoFilesList([]);
                 }}
-                className="text-[var(--text-muted)] hover:text-white p-1 rounded hover:bg-white/10 transition"
+                className="composer-repo-clear-btn"
                 title="Odłącz repozytorium od czatu"
+                aria-label="Odłącz repozytorium od czatu"
               >
                 <X size={12} />
               </button>
@@ -306,15 +348,19 @@ export function Composer({ app }: { app: AppController }) {
                         if (problem) setAttachmentNotice(problem);
                         setRepoFilesPickerOpen(false);
                         setRepoFilesFilter("");
-                      } catch {
-                        // ignore
+                      } catch (err) {
+                        setAttachmentNotice(
+                          err instanceof Error
+                            ? err.message
+                            : `Nie udało się pobrać pliku "${file}" z GitHub.`
+                        );
                       } finally {
                         setLoadingRepoFile(false);
                       }
                     }}
-                    className="w-full text-left px-2.5 py-1 rounded hover:bg-white/5 text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text)] truncate transition flex items-center gap-1.5"
+                    className="w-full text-left px-2.5 py-1 rounded gh-surface-hover text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text)] truncate transition flex items-center gap-1.5"
                   >
-                    <FileText className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+                    <FileText className="w-3.5 h-3.5 shrink-0 gh-text-info" />
                     <span className="truncate">{file}</span>
                   </button>
                 ))}
@@ -351,9 +397,11 @@ export function Composer({ app }: { app: AppController }) {
                 setModelMenuOpen(false);
                 setSystemPromptOpen((v) => !v);
               }}
+              title="Instrukcja systemowa i szablony"
+              aria-label="Instrukcja systemowa i szablony"
             >
               <SlidersHorizontal size={13} />
-              <span>Instrukcja</span>
+              <span className="tool-btn-label">Instrukcja</span>
             </button>
 
             <button
@@ -361,9 +409,15 @@ export function Composer({ app }: { app: AppController }) {
               className={`tool-btn ${pendingAttachments.length > 0 ? "is-lit" : ""}`}
               onClick={() => fileInputRef.current?.click()}
               title="Załącz obraz lub plik tekstowy/kod"
+              aria-label="Załącz obraz lub plik"
             >
               <Paperclip size={13} />
-              <span>Załącz</span>
+              <span className="tool-btn-label">Załącz</span>
+              {pendingAttachments.length > 0 && (
+                <span className="tool-btn-count font-mono tabular-nums">
+                  {pendingAttachments.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -375,9 +429,12 @@ export function Composer({ app }: { app: AppController }) {
                   ? `Aktywne repozytorium GitHub: ${selectedGithubRepo}. Kliknij, aby zmienić.`
                   : "Menedżer GitHub: wybierz repozytorium do edycji lub twórz PR-y"
               }
+              aria-label="Menedżer GitHub"
             >
               <Github size={13} />
-              <span>{selectedGithubRepo ? selectedGithubRepo.split("/").pop() : "GitHub"}</span>
+              <span className="tool-btn-label max-w-[110px] truncate">
+                {selectedGithubRepo ? selectedGithubRepo.split("/").pop() : "GitHub"}
+              </span>
             </button>
 
             <button
@@ -392,13 +449,22 @@ export function Composer({ app }: { app: AppController }) {
                   ? "Poczekaj na zakończenie odpowiedzi"
                   : "Porównaj odpowiedzi 2–3 modeli obok siebie"
               }
+              aria-label="Porównaj odpowiedzi modeli"
             >
               <Columns2 size={13} />
-              <span>Porównaj</span>
+              <span className="tool-btn-label">Porównaj</span>
             </button>
           </div>
 
           <div className="composer-right">
+            {contextTokens > 0 && (
+              <span
+                className="composer-context-meta font-mono"
+                title="Szacowany rozmiar aktywnego kontekstu rozmowy (instrukcja + historia + załączniki)"
+              >
+                {formatContextTokensLabel(contextTokens)}
+              </span>
+            )}
             {!compareMode && (
               <>
                 <div className="family-switcher" role="group" aria-label="Szybki wybór rodziny modeli">
@@ -473,8 +539,6 @@ export function Composer({ app }: { app: AppController }) {
           </div>
         </div>
       </form>
-
-      <div className="ai-disclaimer">AI może się mylić. Sprawdzaj ważne informacje.</div>
     </div>
   );
 }

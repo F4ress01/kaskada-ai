@@ -52,11 +52,11 @@ export function useAccountActions({
     }
   };
 
-  const handleGithubSignIn = async () => {
+  const handleGithubSignIn = async (forceSwitch = false) => {
     setAuthBusy(true);
     setAccountNotice("");
     try {
-      await signInWithGithubPopup();
+      await signInWithGithubPopup(forceSwitch);
     } catch (err) {
       setAccountNotice(formatFirebaseAuthError(err));
     } finally {

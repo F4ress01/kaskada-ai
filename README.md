@@ -22,10 +22,25 @@ Klucze API dodaje się w aplikacji (Ustawienia konta → klucze).
 - GitHub: odczyt plików, commit z podglądem różnic na osobnej gałęzi, Pull Requesty,
 - synchronizacja przez Firebase (po potwierdzeniu adresu e-mail).
 
+## Publikacja na GitHub Pages
+
+Sam GitHub Pages serwuje tylko statyczny frontend, a aplikacja potrzebuje backendu `server.ts` do strumieniowania zapytań AI (`/api/chat/stream`, `/api/models/fetch`). Dlatego wdrożenie składa się z trzech kroków:
+
+1. **Zewnętrzny backend (`server.ts`)**:
+   - Wdróż repozytorium na hostingu Node.js (np. Render, Railway, Fly.io lub Cloud Run) komendą startową `NODE_ENV=production node server.ts` (lub `bun server.ts`).
+   - Opcjonalnie ustaw zmienną środowiskową `CORS_ORIGIN` (np. `https://twoj-login.github.io`); domyślnie serwer akceptuje `https://*.github.io`, `localhost` oraz `APP_URL`.
+2. **GitHub Pages (`.github/workflows/pages.yml`)**:
+   - W repozytorium wejdź w **Settings → Pages → Source** i wybierz **GitHub Actions**.
+   - W **Settings → Secrets and variables → Actions → Variables** dodaj zmienną `VITE_API_BASE_URL` z adresem URL zewnętrznego backendu (bez ukośnika na końcu, np. `https://twoje-api.onrender.com`).
+   - Po zmianie nazwy repozytorium workflow sam ustawi właściwy `VITE_BASE_PATH` na podstawie nowej nazwy repozytorium i przebuduje stronę po pushu na `main`/`master` (lub ręcznie przez *Run workflow*).
+3. **Firebase Console**:
+   - W **Authentication → Settings → Authorized domains** dodaj domenę `twoj-login.github.io`.
+   - Upewnij się, że używane metody logowania (Google, GitHub, e-mail) są włączone oraz że wdrożono reguły `firestore.rules`.
+
 ## Firebase
 
 Konfiguracja jest w `firebase-applet-config.json`, reguły w `firestore.rules`.
-W Authentication włącz metody logowania (Google, GitHub, e-mail) i dodaj domenę aplikacji do autoryzowanych.
+W Authentication włącz metody logowania (Google, GitHub, e-mail) i dodaj domenę aplikacji do autoryzowanych (`twoj-login.github.io`).
 
 ## GitHub
 

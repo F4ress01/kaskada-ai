@@ -54,6 +54,107 @@ export interface GitHubActionResult {
 
 const GITHUB_API_BASE = "https://api.github.com";
 const GITHUB_TOKEN_KEY = "kaskada_github_token";
+const GITHUB_ACCOUNTS_KEY = "kaskada_github_accounts_v1";
+const tokenListeners = new Set<() => void>();
+
+export interface SavedGitHubAccount {
+  login: string;
+  name?: string;
+  token: string;
+  accessType: "oauth" | "pat";
+  updatedAt: number;
+}
+
+export function getSavedGitHubAccounts(): SavedGitHubAccount[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(GITHUB_ACCOUNTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedGitHubAccount =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as SavedGitHubAccount).login === "string" &&
+        typeof (item as SavedGitHubAccount).token === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveGitHubAccount(account: SavedGitHubAccount): SavedGitHubAccount[] {
+  if (typeof localStorage === "undefined") return [];
+  const cleanLogin = account.login.trim();
+  const cleanToken = account.token.trim();
+  if (!cleanLogin || !cleanToken) return getSavedGitHubAccounts();
+  const existing = getSavedGitHubAccounts().filter(
+    (a) => a.login.toLowerCase() !== cleanLogin.toLowerCase()
+  );
+  const next: SavedGitHubAccount[] = [
+    {
+      login: cleanLogin,
+      ...(account.name ? { name: account.name } : {}),
+      token: cleanToken,
+      accessType: account.accessType,
+      updatedAt: account.updatedAt || Date.now(),
+    },
+    ...existing,
+  ].slice(0, 10);
+  localStorage.setItem(GITHUB_ACCOUNTS_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function removeSavedGitHubAccount(login: string): SavedGitHubAccount[] {
+  if (typeof localStorage === "undefined") return [];
+  const target = login.trim().toLowerCase();
+  const existing = getSavedGitHubAccounts();
+  const removed = existing.find((a) => a.login.toLowerCase() === target);
+  const next = existing.filter((a) => a.login.toLowerCase() !== target);
+  localStorage.setItem(GITHUB_ACCOUNTS_KEY, JSON.stringify(next));
+  if (removed && getStoredGitHubToken() === removed.token) {
+    setStoredGitHubToken(next[0]?.token ?? "");
+  }
+  return next;
+}
+
+export function switchStoredGitHubAccount(login: string): SavedGitHubAccount | null {
+  const target = login.trim().toLowerCase();
+  const found = getSavedGitHubAccounts().find((a) => a.login.toLowerCase() === target);
+  if (!found) return null;
+  saveGitHubAccount({ ...found, updatedAt: Date.now() });
+  setStoredGitHubToken(found.token);
+  return found;
+}
+
+function notifyTokenListeners(): void {
+  tokenListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeGitHubTokenChange(listener: () => void): () => void {
+  tokenListeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === GITHUB_TOKEN_KEY || e.key === null) {
+      listener();
+    }
+  };
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    tokenListeners.delete(listener);
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}
 
 export class GitHubHttpError extends Error {
   constructor(message: string, readonly status: number) {
@@ -91,17 +192,21 @@ async function branchExists(token: string, owner: string, repo: string, branch: 
 }
 
 export function getStoredGitHubToken(): string {
-  if (typeof window === "undefined") return "";
+  if (typeof localStorage === "undefined") return "";
   return localStorage.getItem(GITHUB_TOKEN_KEY) || "";
 }
 
 export function setStoredGitHubToken(token: string): void {
-  if (typeof window === "undefined") return;
+  if (typeof localStorage === "undefined") return;
   const clean = token.trim();
+  const prev = localStorage.getItem(GITHUB_TOKEN_KEY) || "";
   if (clean) {
     localStorage.setItem(GITHUB_TOKEN_KEY, clean);
   } else {
     localStorage.removeItem(GITHUB_TOKEN_KEY);
+  }
+  if (prev !== clean) {
+    notifyTokenListeners();
   }
 }
 
@@ -110,6 +215,47 @@ function getHeaders(token: string) {
     Authorization: `Bearer ${token.trim()}`,
     Accept: "application/vnd.github.v3+json",
     "Content-Type": "application/json",
+  };
+}
+
+export interface GitHubTokenInfo {
+  login: string;
+  name?: string;
+  scopes: string[];
+  isFineGrained: boolean;
+  hasRepoScope: boolean;
+}
+
+export async function verifyGitHubToken(token: string): Promise<GitHubTokenInfo> {
+  const clean = token.trim();
+  if (!clean) {
+    throw new Error("Podaj token GitHub.");
+  }
+  const res = await fetch(`${GITHUB_API_BASE}/user`, {
+    headers: getHeaders(clean),
+  });
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new GitHubHttpError("Nieprawidłowy lub wygasły token GitHub (401).", 401);
+    }
+    throw new GitHubHttpError(`Błąd weryfikacji tokena GitHub (${res.status}).`, res.status);
+  }
+  const user = (await res.json()) as { login: string; name?: string };
+  const rawScopes = res.headers.get("x-oauth-scopes");
+  const scopes = rawScopes
+    ? rawScopes
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+  const isFineGrained = rawScopes === null || scopes.length === 0;
+  const hasRepoScope = isFineGrained || scopes.includes("repo") || scopes.includes("public_repo");
+  return {
+    login: user.login,
+    name: user.name,
+    scopes,
+    isFineGrained,
+    hasRepoScope,
   };
 }
 
@@ -464,6 +610,94 @@ export async function previewCommit(
   };
 }
 
+export interface BranchPreview {
+  owner: string;
+  repo: string;
+  branch: string;
+  fromBranch: string;
+  defaultBranch: string;
+  branchExists: boolean;
+  fromBranchExists: boolean;
+}
+
+export interface PullRequestPreview {
+  owner: string;
+  repo: string;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  defaultBranch: string;
+  headExists: boolean;
+  baseExists: boolean;
+  sameBranch: boolean;
+}
+
+export async function previewBranch(
+  token: string,
+  payload: GitHubActionPayload,
+  branchOverride?: string,
+  fromBranchOverride?: string
+): Promise<BranchPreview> {
+  const branch = (branchOverride ?? payload.branch ?? payload.head ?? "").trim();
+  if (!branch) {
+    throw new Error("Wymagana jest nazwa nowej gałęzi (pole 'branch').");
+  }
+  const { owner, repo } = await parseOwnerAndRepo(token, payload.repo);
+  const defaultBranch = await getDefaultBranch(token, owner, repo);
+  const fromBranch = (fromBranchOverride ?? payload.fromBranch ?? payload.base ?? defaultBranch).trim() || defaultBranch;
+  const [exists, fromExists] = await Promise.all([
+    branchExists(token, owner, repo, branch),
+    branchExists(token, owner, repo, fromBranch),
+  ]);
+  return {
+    owner,
+    repo,
+    branch,
+    fromBranch,
+    defaultBranch,
+    branchExists: exists,
+    fromBranchExists: fromExists,
+  };
+}
+
+export async function previewPullRequest(
+  token: string,
+  payload: GitHubActionPayload,
+  overrides?: { title?: string; body?: string; head?: string; base?: string }
+): Promise<PullRequestPreview> {
+  const { owner, repo } = await parseOwnerAndRepo(token, payload.repo);
+  const defaultBranch = await getDefaultBranch(token, owner, repo);
+  let head = (overrides?.head ?? payload.head ?? payload.branch ?? "").trim();
+  if (!head) {
+    const working = suggestBranchName();
+    if (await branchExists(token, owner, repo, working)) {
+      head = working;
+    } else {
+      throw new Error("Wymagana jest nazwa gałęzi źródłowej PR (pole 'head').");
+    }
+  }
+  const base = (overrides?.base ?? payload.base ?? defaultBranch).trim() || defaultBranch;
+  const title = (overrides?.title ?? payload.title ?? "Aktualizacja kodu od Kaskada AI").trim();
+  const body = (overrides?.body ?? payload.body ?? "Zmiany wygenerowane przez asystenta Kaskada AI.").trim();
+  const [headExists, baseExists] = await Promise.all([
+    branchExists(token, owner, repo, head),
+    branchExists(token, owner, repo, base),
+  ]);
+  return {
+    owner,
+    repo,
+    title,
+    body,
+    head,
+    base,
+    defaultBranch,
+    headExists,
+    baseExists,
+    sameBranch: head === base,
+  };
+}
+
 export async function applyCommit(
   token: string,
   preview: CommitPreview,
@@ -491,7 +725,7 @@ export async function applyCommit(
   };
 }
 
-/** Akcje inne niż commit (commit idzie przez previewCommit + applyCommit). */
+/** Akcje inne niż commit (wszystkie zapisy przechodzą przez podgląd i zatwierdzenie). */
 export async function executeGitHubAction(
   token: string,
   actionPayload: GitHubActionPayload

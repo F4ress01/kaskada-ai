@@ -19,6 +19,11 @@ import {
   Info,
   Check,
   Sparkles,
+  ShieldCheck,
+  RefreshCw,
+  Trash2,
+  Play,
+  FlaskConical,
 } from "lucide-react";
 import {
   fetchRepositories,
@@ -28,10 +33,20 @@ import {
   updateFileContent,
   getStoredGitHubToken,
   setStoredGitHubToken,
+  verifyGitHubToken,
+  getSavedGitHubAccounts,
+  saveGitHubAccount,
+  removeSavedGitHubAccount,
+  switchStoredGitHubAccount,
+  subscribeGitHubTokenChange,
   type GitHubRepo,
   type GitHubContentItem,
+  type SavedGitHubAccount,
 } from "../services/githubService";
 import { getGithubRepoToken, formatFirebaseAuthError } from "../firebase";
+import type { ArtifactItem } from "../types";
+import { isPreviewableLang } from "./MarkdownContent";
+import { isTestCode } from "../services/testRunner";
 
 interface GitHubManagerModalProps {
   isOpen: boolean;
@@ -39,6 +54,8 @@ interface GitHubManagerModalProps {
   activeRepo?: string;
   onSelectActiveRepo?: (repoFullName: string) => void;
   onSendFileToChat?: (repoFullName: string, filePath: string, fileContent: string) => void;
+  onOpenArtifact?: (artifact: ArtifactItem) => void;
+  onRefreshRepoTree?: () => void;
 }
 
 export function GitHubManagerModal({
@@ -47,9 +64,20 @@ export function GitHubManagerModal({
   activeRepo,
   onSelectActiveRepo,
   onSendFileToChat,
+  onOpenArtifact,
+  onRefreshRepoTree,
 }: GitHubManagerModalProps) {
   const [token, setToken] = useState<string>(() => getStoredGitHubToken());
+  const [savedAccounts, setSavedAccounts] = useState<SavedGitHubAccount[]>(() =>
+    getSavedGitHubAccounts()
+  );
+  const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [accessScope, setAccessScope] = useState<"all" | "selected">("all");
   const [inputToken, setInputToken] = useState("");
+  const [verifyingToken, setVerifyingToken] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState(false);
+  const [connectedLogin, setConnectedLogin] = useState<string>("");
+  const [scopeWarning, setScopeWarning] = useState<string | null>(null);
   const [repos, setRepos] = useState<GitHubRepo[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,10 +107,67 @@ export function GitHubManagerModal({
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   useEffect(() => {
+    return subscribeGitHubTokenChange(() => {
+      setToken(getStoredGitHubToken());
+      setSavedAccounts(getSavedGitHubAccounts());
+    });
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSavedAccounts(getSavedGitHubAccounts());
+      setToken(getStoredGitHubToken());
+      setSwitchingAccount(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen && token) {
       loadRepos(token);
+      verifyGitHubToken(token)
+        .then((info) => {
+          setConnectedLogin(info.login);
+          const next = saveGitHubAccount({
+            login: info.login,
+            name: info.name,
+            token,
+            accessType: info.isFineGrained ? "pat" : "oauth",
+            updatedAt: Date.now(),
+          });
+          setSavedAccounts(next);
+          if (!info.hasRepoScope) {
+            setScopeWarning(
+              "Zapisany token nie ma zakresu \"repo\" — odczyt publicznych repozytoriów działa, ale commity i PR-y wymagają tokena z uprawnieniem zapisu."
+            );
+          } else {
+            setScopeWarning(null);
+          }
+        })
+        .catch(() => {
+          // Błąd repozytoriów obsłużony w loadRepos
+        });
     }
   }, [isOpen, token]);
+
+  const resetBrowserState = () => {
+    setSelectedRepo(null);
+    setActiveFile(null);
+    setPathStack([]);
+    setCurrentPath("");
+    setContents([]);
+    setSearchQuery("");
+    setSaveSuccess(false);
+  };
+
+  const clearActiveRepoIfNeeded = (nextLogin?: string) => {
+    if (!activeRepo) return;
+    if (!nextLogin || (connectedLogin && connectedLogin.toLowerCase() !== nextLogin.toLowerCase())) {
+      onSelectActiveRepo?.("");
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem("kaskada_active_github_repo");
+      }
+    }
+  };
 
   const loadRepos = async (t: string) => {
     setLoadingRepos(true);
@@ -97,28 +182,101 @@ export function GitHubManagerModal({
     }
   };
 
-  const handleSaveToken = (t: string) => {
+  const handleSaveToken = async (t: string) => {
     const clean = t.trim();
-    setToken(clean);
-    setStoredGitHubToken(clean);
-    if (clean) {
-      loadRepos(clean);
-    } else {
+    if (!clean) {
+      setToken("");
+      setStoredGitHubToken("");
+      setConnectedLogin("");
+      setScopeWarning(null);
+      setError(null);
       setRepos([]);
+      resetBrowserState();
+      clearActiveRepoIfNeeded();
+      return;
+    }
+
+    setVerifyingToken(true);
+    setError(null);
+    setScopeWarning(null);
+    try {
+      const info = await verifyGitHubToken(clean);
+      clearActiveRepoIfNeeded(info.login);
+      resetBrowserState();
+      setConnectedLogin(info.login);
+      const nextAccounts = saveGitHubAccount({
+        login: info.login,
+        name: info.name,
+        token: clean,
+        accessType: info.isFineGrained ? "pat" : "oauth",
+        updatedAt: Date.now(),
+      });
+      setSavedAccounts(nextAccounts);
+      if (!info.hasRepoScope) {
+        setScopeWarning(
+          "Token nie ma zakresu \"repo\" — przeglądanie zadziała, ale zapisy i Pull Requesty mogą zostać odrzucone."
+        );
+      }
+      setToken(clean);
+      setStoredGitHubToken(clean);
+      setInputToken("");
+      setSwitchingAccount(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Nie udało się zweryfikować tokena GitHub.");
+    } finally {
+      setVerifyingToken(false);
+    }
+  };
+
+  const handleSwitchSavedAccount = (account: SavedGitHubAccount) => {
+    clearActiveRepoIfNeeded(account.login);
+    resetBrowserState();
+    setError(null);
+    setScopeWarning(null);
+    const switched = switchStoredGitHubAccount(account.login);
+    if (switched) {
+      setConnectedLogin(switched.login);
+      setToken(switched.token);
+      setSavedAccounts(getSavedGitHubAccounts());
+      setSwitchingAccount(false);
+    }
+  };
+
+  const handleRemoveSavedAccount = (login: string) => {
+    const wasActive = connectedLogin.toLowerCase() === login.toLowerCase();
+    const next = removeSavedGitHubAccount(login);
+    setSavedAccounts(next);
+    const nextToken = getStoredGitHubToken();
+    setToken(nextToken);
+    if (wasActive || !nextToken) {
+      resetBrowserState();
+      clearActiveRepoIfNeeded(next[0]?.login);
+      if (!nextToken) {
+        setConnectedLogin("");
+        setRepos([]);
+      }
     }
   };
 
   const handleGithubOAuthLogin = async () => {
     setError(null);
+    setScopeWarning(null);
+    setOauthLoading(true);
     try {
-      const accessToken = await getGithubRepoToken();
+      const accessToken = await getGithubRepoToken({
+        switchAccount: switchingAccount || savedAccounts.length > 0,
+      });
       if (accessToken) {
-        handleSaveToken(accessToken);
+        await handleSaveToken(accessToken);
       } else {
-        setError("Zalogowano przez GitHub, ale nie uzyskano tokena OAuth. Wklej Personal Access Token z uprawnieniami repo.");
+        setError(
+          "Zalogowano przez GitHub, ale Firebase nie zwrócił tokena OAuth. Przełącz powyżej na token osobisty (PAT) i wklej go ręcznie."
+        );
       }
     } catch (err) {
       setError(formatFirebaseAuthError(err));
+    } finally {
+      setOauthLoading(false);
     }
   };
 
@@ -224,6 +382,7 @@ export function GitHubManagerModal({
       const res = await getFileContent(token, owner, selectedRepo.name, activeFile.path);
       setFileSha(res.sha);
       setSaveSuccess(true);
+      onRefreshRepoTree?.();
       setTimeout(() => setSaveSuccess(false), 2500);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Błąd zapisu pliku.");
@@ -240,103 +399,294 @@ export function GitHubManagerModal({
   );
 
   const getFileIcon = (name: string, type: "file" | "dir") => {
-    if (type === "dir") return <Folder className="w-4 h-4 text-amber-400 shrink-0" />;
+    if (type === "dir") return <Folder className="w-4 h-4 gh-text-warn shrink-0" />;
     const ext = name.split(".").pop()?.toLowerCase();
-    if (ext === "json") return <FileJson className="w-4 h-4 text-emerald-400 shrink-0" />;
-    if (ext === "md") return <FileText className="w-4 h-4 text-sky-400 shrink-0" />;
+    if (ext === "json") return <FileJson className="w-4 h-4 gh-text-success shrink-0" />;
+    if (ext === "md") return <FileText className="w-4 h-4 gh-text-info shrink-0" />;
     if (["ts", "tsx", "js", "jsx", "py", "rs", "go", "java"].includes(ext || "")) {
-      return <Code2 className="w-4 h-4 text-gray-300 shrink-0" />;
+      return <Code2 className="w-4 h-4 text-[var(--text)] shrink-0" />;
     }
-    return <FileCode className="w-4 h-4 text-gray-400 shrink-0" />;
+    return <FileCode className="w-4 h-4 text-[var(--text-muted)] shrink-0" />;
   };
 
+  const activeFileExt = activeFile?.name.split(".").pop()?.toLowerCase() || "";
+  const activeFilePreviewable = Boolean(activeFile && isPreviewableLang(activeFileExt));
+  const activeFileIsTest = Boolean(
+    activeFile && !activeFilePreviewable && isTestCode(activeFileExt, fileContent)
+  );
+  const showConnectView = !token || switchingAccount;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-fadeIn">
-      <div className="bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-2xl w-full max-w-6xl h-[88vh] flex flex-col shadow-2xl overflow-hidden text-[var(--text)] font-sans">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-2 sm:p-4 animate-fadeIn">
+      <div className="bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-xl sm:rounded-2xl w-full max-w-6xl h-[94dvh] sm:h-[88vh] flex flex-col shadow-2xl overflow-hidden text-[var(--text)] font-sans">
         
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] bg-[var(--bg-sidebar)]">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-white/5 text-[var(--text)] flex items-center justify-center border border-[var(--border)]">
+        <div className="flex items-center justify-between px-3 sm:px-6 py-3 sm:py-4 border-b border-[var(--border)] bg-[var(--bg-sidebar)] gap-2">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl gh-surface text-[var(--text)] flex items-center justify-center border border-[var(--border)] shrink-0">
               <Github className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-[var(--text)] tracking-wide">Repozytoria GitHub</h2>
-                <span className="px-2 py-0.5 rounded bg-white/5 text-[var(--text-muted)] border border-[var(--border)] text-[10px] font-mono">
-                  Sync
-                </span>
-              </div>
-              <p className="text-xs text-[var(--text-muted)]">Przeglądaj, twórz repozytoria oraz edytuj pliki z commitami</p>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-[var(--text)] tracking-wide truncate">
+                {switchingAccount ? "Zmień konto GitHub" : "Repozytoria GitHub"}
+              </h2>
+              <p className="hidden sm:block text-xs text-[var(--text-muted)] truncate">
+                Przeglądaj, twórz repozytoria oraz edytuj pliki z commitami
+              </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 rounded-xl text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/5 transition"
-            aria-label="Zamknij"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {switchingAccount && token && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitchingAccount(false);
+                  setError(null);
+                }}
+                className="px-3 py-1.5 rounded-xl gh-surface gh-surface-hover text-xs font-medium text-[var(--text)] border border-[var(--border)] transition"
+              >
+                Anuluj
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="p-2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text)] gh-surface-hover transition"
+              aria-label="Zamknij"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        {/* Token Setup Bar if no token */}
-        {!token ? (
-          <div className="p-10 flex flex-col items-center justify-center flex-1 gap-6 text-center bg-[var(--bg)] overflow-y-auto">
-            <div className="w-16 h-16 rounded-2xl bg-white/5 text-[var(--text)] flex items-center justify-center border border-[var(--border)] shadow-md mb-2">
-              <Github className="w-8 h-8" />
+        {/* Connect or Switch Account Screen */}
+        {showConnectView ? (
+          <div className="p-4 sm:p-8 md:p-10 flex flex-col items-center justify-start sm:justify-center flex-1 gap-5 text-center bg-[var(--bg)] overflow-y-auto">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl gh-surface text-[var(--text)] flex items-center justify-center border border-[var(--border)] shrink-0">
+              <Github className="w-6 h-6 sm:w-7 sm:h-7" />
             </div>
-            <div className="max-w-md w-full">
-              <h3 className="text-xl font-bold text-[var(--text)] mb-2">Połącz konto GitHub</h3>
-              <p className="text-sm text-[var(--text-muted)] mb-6 leading-relaxed">
-                Zarządzaj swoimi projektami i repozytoriami bezpośrednio z Kaskada AI.
+            <div className="max-w-lg w-full">
+              <h3 className="text-lg sm:text-xl font-bold text-[var(--text)] mb-1.5">
+                {switchingAccount ? "Przełącz lub połącz konto GitHub" : "Połącz konto GitHub"}
+              </h3>
+              <p className="text-xs sm:text-sm text-[var(--text-muted)] mb-5 leading-relaxed">
+                Wybierz zapisane konto albo zaloguj się na inne konto (OAuth lub token PAT).
               </p>
-              
-              <div className="mb-5 text-left bg-[var(--bg-elevated)] border border-[var(--border)] p-4 rounded-xl shadow-inner space-y-3">
-                <div className="flex items-start gap-2.5 text-xs text-[var(--text-muted)]">
-                  <Info className="w-4 h-4 text-[var(--text)] shrink-0 mt-0.5" />
-                  <p className="leading-relaxed">
-                    <strong>Zakres uprawnień:</strong> Logowanie OAuth daje dostęp <code>repo</code>, czyli odczyt i zapis we <em>wszystkich</em> Twoich repozytoriach. Bezpieczniej jest wkleić poniżej fine-grained Personal Access Token ograniczony do wybranych projektów (Contents i Pull requests: read and write).
-                  </p>
+
+              {/* Saved Accounts List */}
+              {savedAccounts.length > 0 && (
+                <div className="mb-5 text-left space-y-2">
+                  <div className="text-xs font-semibold text-[var(--text-muted)] px-1">
+                    Zapisane konta GitHub ({savedAccounts.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {savedAccounts.map((acc) => {
+                      const isCurrent = acc.token === token;
+                      return (
+                        <div
+                          key={acc.login}
+                          className={`flex items-center justify-between gap-2 p-2.5 sm:p-3 rounded-xl border transition ${
+                            isCurrent
+                              ? "gh-surface-active"
+                              : "bg-[var(--bg-elevated)] border-[var(--border)]"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchSavedAccount(acc)}
+                            className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+                          >
+                            <div className="w-8 h-8 rounded-lg gh-surface border border-[var(--border)] flex items-center justify-center shrink-0">
+                              <Github className="w-4 h-4 text-[var(--text)]" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-semibold text-[var(--text)] truncate">
+                                @{acc.login}
+                                {acc.name ? ` · ${acc.name}` : ""}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] font-mono">
+                                {acc.accessType === "pat"
+                                  ? "Wybrane repozytoria (PAT)"
+                                  : "Wszystkie repozytoria (OAuth)"}
+                                {isCurrent ? " · Aktywne" : ""}
+                              </div>
+                            </div>
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!isCurrent && (
+                              <button
+                                type="button"
+                                onClick={() => handleSwitchSavedAccount(acc)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition"
+                              >
+                                Przełącz
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSavedAccount(acc.login)}
+                              className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] gh-surface-hover transition"
+                              title={`Usuń zapisane konto @${acc.login}`}
+                              aria-label={`Usuń konto ${acc.login}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              <button
-                onClick={handleGithubOAuthLogin}
-                className="w-full mb-4 py-3 px-5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-medium flex items-center justify-center gap-2.5 transition text-sm shadow-sm"
+              {/* Wybór zakresu dostępu: wszystkie vs wybrane */}
+              <div
+                className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4 text-left"
+                role="radiogroup"
+                aria-label="Zakres dostępu do repozytoriów GitHub"
               >
-                <Github className="w-4 h-4" />
-                Połącz z GitHub przez OAuth
-              </button>
-
-              <div className="flex items-center gap-4 my-5">
-                <div className="flex-1 h-px bg-[var(--border)]" />
-                <span className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-mono">lub wklej token osobisty (PAT)</span>
-                <div className="flex-1 h-px bg-[var(--border)]" />
-              </div>
-
-              <div className="flex gap-2.5">
-                <input
-                  type="password"
-                  placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                  value={inputToken}
-                  onChange={(e) => setInputToken(e.target.value)}
-                  className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-4 py-2.5 text-sm text-[var(--text)] focus:outline-none focus:border-[var(--accent)] font-mono"
-                />
                 <button
-                  onClick={() => handleSaveToken(inputToken)}
-                  className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[var(--text)] font-medium text-sm transition border border-[var(--border)]"
+                  type="button"
+                  role="radio"
+                  aria-checked={accessScope === "all"}
+                  onClick={() => {
+                    setAccessScope("all");
+                    setError(null);
+                  }}
+                  className={`p-3.5 rounded-xl border transition text-left ${
+                    accessScope === "all"
+                      ? "gh-surface-active text-[var(--text)]"
+                      : "bg-[var(--bg-elevated)] border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                  }`}
                 >
-                  Zapisz token
+                  <div className="flex items-center gap-2 font-semibold text-xs mb-1 text-[var(--text)]">
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span>Wszystkie repozytoria</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+                    Logowanie przez GitHub OAuth (zakres <code className="font-mono">repo</code>).
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={accessScope === "selected"}
+                  onClick={() => {
+                    setAccessScope("selected");
+                    setError(null);
+                  }}
+                  className={`p-3.5 rounded-xl border transition text-left ${
+                    accessScope === "selected"
+                      ? "gh-surface-active text-[var(--text)]"
+                      : "bg-[var(--bg-elevated)] border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-semibold text-xs mb-1 text-[var(--text)]">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>Wybrane repozytoria</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+                    Fine-grained PAT ograniczony wyłącznie do wskazanych repo.
+                  </p>
                 </button>
               </div>
+
+              {accessScope === "all" ? (
+                <div className="bg-[var(--bg-elevated)] border border-[var(--border)] p-4 sm:p-5 rounded-xl text-left space-y-3.5">
+                  <div className="flex items-start gap-2.5 text-xs text-[var(--text-muted)]">
+                    <Info className="w-4 h-4 text-[var(--text)] shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      Otworzy się okno autoryzacji GitHub. Przełączenie konta OAuth dla repozytoriów nie wyloguje Cię z bieżącej sesji Kaskada AI.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleGithubOAuthLogin()}
+                    disabled={oauthLoading || verifyingToken}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-medium flex items-center justify-center gap-2.5 transition text-sm disabled:opacity-50"
+                  >
+                    {oauthLoading || verifyingToken ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Github className="w-4 h-4" />
+                    )}
+                    <span>
+                      {oauthLoading
+                        ? "Logowanie przez GitHub..."
+                        : switchingAccount
+                          ? "Zaloguj na inne konto (OAuth)"
+                          : "Połącz wszystkie repozytoria (OAuth)"}
+                    </span>
+                  </button>
+                  <div className="text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-2 flex-wrap">
+                    <span>GitHub automatycznie używa sesji z przeglądarki.</span>
+                    <a
+                      href="https://github.com/logout"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline text-[var(--text)] hover:text-[var(--accent)]"
+                    >
+                      Wyloguj sesję na github.com ↗
+                    </a>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-[var(--bg-elevated)] border border-[var(--border)] p-4 sm:p-5 rounded-xl text-left space-y-4">
+                  <div className="text-xs text-[var(--text-muted)] space-y-2 leading-relaxed">
+                    <p>
+                      <strong className="text-[var(--text)]">1.</strong>{" "}
+                      <a
+                        href="https://github.com/settings/personal-access-tokens/new"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline text-[var(--text)] hover:text-[var(--accent)]"
+                      >
+                        Utwórz Fine-grained Personal Access Token na GitHub
+                      </a>
+                      , w sekcji <em>Repository access</em> wybierz <strong>Only select repositories</strong> oraz nadaj uprawnienia{" "}
+                      <code className="font-mono">Contents</code> i <code className="font-mono">Pull requests</code> (Read and write).
+                    </p>
+                    <p>
+                      <strong className="text-[var(--text)]">2.</strong> Wklej token innego lub wybranego konta poniżej:
+                    </p>
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSaveToken(inputToken);
+                    }}
+                    className="flex flex-col sm:flex-row gap-2.5"
+                  >
+                    <input
+                      type="password"
+                      placeholder="github_pat_... lub ghp_..."
+                      value={inputToken}
+                      onChange={(e) => setInputToken(e.target.value)}
+                      className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-4 py-2.5 text-sm text-[var(--text)] focus:outline-none focus:border-[var(--accent)] font-mono"
+                    />
+                    <button
+                      type="submit"
+                      disabled={verifyingToken || !inputToken.trim()}
+                      className="px-5 py-2.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-medium text-sm transition flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {verifyingToken && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Połącz wybrane</span>
+                    </button>
+                  </form>
+                </div>
+              )}
             </div>
-            {error && <p className="text-xs text-red-400 mt-2 bg-red-950/40 px-4 py-2 rounded-lg border border-red-800/40">{error}</p>}
+            {error && <p className="text-xs gh-alert-danger mt-1 px-4 py-2 rounded-lg max-w-lg">{error}</p>}
           </div>
         ) : (
-          <div className="flex-1 flex overflow-hidden bg-[var(--bg)]">
+          <div className="flex-1 flex overflow-hidden bg-[var(--bg)] min-w-0">
             
-            {/* Sidebar / Repo List or File Tree */}
-            <div className="w-80 border-r border-[var(--border)] flex flex-col bg-[var(--bg-sidebar)]">
+            {/* Sidebar / Repo List or File Tree (Full-width master view on mobile when no file open) */}
+            <div
+              className={`w-full md:w-80 shrink-0 border-r border-[var(--border)] flex-col bg-[var(--bg-sidebar)] min-w-0 ${
+                activeFile ? "hidden md:flex" : "flex"
+              }`}
+            >
               
               {/* Top controls in sidebar */}
               <div className="p-3 border-b border-[var(--border)] flex items-center gap-2 bg-[var(--bg-sidebar)]">
@@ -346,13 +696,14 @@ export function GitHubManagerModal({
                       setSelectedRepo(null);
                       setActiveFile(null);
                     }}
-                    className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-[var(--text)] transition border border-[var(--border)]"
+                    className="p-2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl gh-surface gh-surface-hover text-[var(--text)] transition border border-[var(--border)] shrink-0"
                     title="Powrót do listy repozytoriów"
+                    aria-label="Powrót do listy repozytoriów"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 ) : null}
-                <div className="relative flex-1">
+                <div className="relative flex-1 min-w-0">
                   <Search className="w-4 h-4 absolute left-3 top-2.5 text-[var(--text-muted)]" />
                   <input
                     type="text"
@@ -365,18 +716,59 @@ export function GitHubManagerModal({
                 {!selectedRepo && (
                   <button
                     onClick={() => setShowCreate(true)}
-                    className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-[var(--text)] transition border border-[var(--border)]"
+                    className="p-2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl gh-surface gh-surface-hover text-[var(--text)] transition border border-[var(--border)] shrink-0"
                     title="Utwórz nowe repozytorium"
+                    aria-label="Utwórz nowe repozytorium"
                   >
                     <Plus className="w-4 h-4" />
                   </button>
                 )}
               </div>
 
+              {/* Mobile-only active repo action strip when browsing files */}
+              {selectedRepo && !activeFile && (
+                <div className="md:hidden px-3 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+                  {onSelectActiveRepo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectActiveRepo(selectedRepo.full_name);
+                        onClose();
+                      }}
+                      className={`flex-1 px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition ${
+                        activeRepo === selectedRepo.full_name
+                          ? "gh-alert-success"
+                          : "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white"
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {activeRepo === selectedRepo.full_name ? "Aktywne w czacie" : "Ustaw jako aktywne repo"}
+                      </span>
+                    </button>
+                  )}
+                  <a
+                    href={selectedRepo.html_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-2 rounded-xl gh-surface gh-surface-hover text-[var(--text)] border border-[var(--border)] shrink-0"
+                    title="Otwórz w GitHub"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+                </div>
+              )}
+
               {/* List Area */}
               <div className="flex-1 overflow-y-auto p-3 space-y-1.5 custom-scrollbar">
+                {scopeWarning && (
+                  <div className="p-3 mb-2 rounded-xl gh-alert-warn text-xs">
+                    {scopeWarning}
+                  </div>
+                )}
+
                 {error && (
-                  <div className="p-3 mb-2 rounded-xl bg-red-950/40 border border-red-800/40 text-xs text-red-300">
+                  <div className="p-3 mb-2 rounded-xl gh-alert-danger text-xs">
                     {error}
                   </div>
                 )}
@@ -399,14 +791,17 @@ export function GitHubManagerModal({
                         <button
                           key={repo.id}
                           onClick={() => openRepo(repo)}
-                          className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-white/10 transition flex items-start gap-3 group border border-[var(--border)] hover:border-[var(--border-strong)]"
+                          className="w-full text-left p-3 rounded-xl gh-surface gh-surface-hover transition flex items-start gap-3 group border border-[var(--border)] hover:border-[var(--border-strong)]"
                         >
-                          <div className="w-8 h-8 rounded-lg bg-white/5 group-hover:bg-white/10 flex items-center justify-center text-[var(--text-muted)] group-hover:text-[var(--text)] shrink-0 transition">
+                          <div className="w-8 h-8 rounded-lg gh-surface flex items-center justify-center text-[var(--text-muted)] group-hover:text-[var(--text)] shrink-0 transition">
                             {repo.private ? <Lock className="w-4 h-4" /> : <Globe className="w-4 h-4" />}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <span className="text-sm font-medium text-[var(--text)] truncate">{repo.name}</span>
+                              {activeRepo === repo.full_name && (
+                                <span className="text-[10px] font-mono gh-text-success shrink-0">Aktywne</span>
+                              )}
                             </div>
                             <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">{repo.description || "Brak opisu"}</p>
                             <div className="flex items-center gap-2 mt-1.5 text-[11px] text-[var(--text-muted)] font-mono">
@@ -463,10 +858,10 @@ export function GitHubManagerModal({
                                 if (item.type === "dir") handleFolderClick(item);
                                 else handleFileClick(item);
                               }}
-                              className={`w-full text-left px-3 py-2 rounded-lg transition flex items-center gap-2 text-xs font-medium ${
+                              className={`w-full text-left px-3 py-2.5 md:py-2 rounded-lg transition flex items-center gap-2 text-xs font-medium ${
                                 activeFile?.sha === item.sha
-                                  ? "bg-white/10 text-[var(--text)] border border-[var(--border-strong)]"
-                                  : "hover:bg-white/5 text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent"
+                                  ? "gh-surface-active text-[var(--text)] border"
+                                  : "gh-surface-hover text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent"
                               }`}
                             >
                               {getFileIcon(item.name, item.type)}
@@ -479,43 +874,89 @@ export function GitHubManagerModal({
                 )}
               </div>
 
-              {/* Logout Token Footer */}
-              <div className="p-3 border-t border-[var(--border)] flex items-center justify-between text-xs bg-[var(--bg-sidebar)]">
-                <span className="text-[var(--text-muted)] truncate flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" /> Połączono
+              {/* Account Switch & Logout Footer */}
+              <div className="p-3 border-t border-[var(--border)] flex items-center justify-between text-xs bg-[var(--bg-sidebar)] gap-2">
+                <span className="text-[var(--text-muted)] truncate min-w-0">
+                  {connectedLogin ? `@${connectedLogin}` : "Połączono"}
                 </span>
-                <button
-                  onClick={() => handleSaveToken("")}
-                  className="text-red-400 hover:text-red-300 transition font-medium"
-                >
-                  Wyloguj token
-                </button>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwitchingAccount(true);
+                      setError(null);
+                    }}
+                    className="text-[var(--accent)] hover:underline transition font-medium flex items-center gap-1 py-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Zmień konto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveToken("")}
+                    className="gh-text-danger hover:underline transition font-medium py-1"
+                  >
+                    Wyloguj
+                  </button>
+                </div>
               </div>
 
             </div>
 
             {/* Main Content / Editor area */}
-            <div className="flex-1 flex flex-col bg-[var(--bg)]">
+            <div className={`flex-1 min-w-0 flex-col bg-[var(--bg)] ${activeFile ? "flex" : "hidden md:flex"}`}>
               {selectedRepo ? (
                 activeFile ? (
                   <div className="flex-1 flex flex-col overflow-hidden">
                     {/* File Header */}
-                    <div className="px-6 py-3 border-b border-[var(--border)] bg-[var(--bg-sidebar)] flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-[var(--border)] bg-[var(--bg-sidebar)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setActiveFile(null)}
+                          className="md:hidden p-1.5 rounded-lg gh-surface gh-surface-hover text-[var(--text)] border border-[var(--border)] shrink-0"
+                          aria-label="Wróć do listy plików"
+                          title="Wróć do plików"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
                         {getFileIcon(activeFile.name, activeFile.type)}
-                        <div>
-                          <span className="text-xs font-mono font-medium text-[var(--text)]">{activeFile.path}</span>
-                          <span className="text-[10px] text-[var(--text-muted)] ml-2 font-mono">({activeFile.size} B)</span>
+                        <div className="min-w-0 flex items-baseline gap-2">
+                          <span className="text-xs font-mono font-medium text-[var(--text)] truncate">
+                            {activeFile.path}
+                          </span>
+                          <span className="text-[10px] text-[var(--text-muted)] font-mono shrink-0">
+                            ({activeFile.size} B)
+                          </span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <input
                           type="text"
                           placeholder="Opis commitu..."
                           value={commitMsg}
                           onChange={(e) => setCommitMsg(e.target.value)}
-                          className="bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text)] w-64 focus:outline-none focus:border-[var(--accent)] font-mono"
+                          className="bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text)] flex-1 sm:flex-initial sm:w-52 md:w-60 min-w-[140px] focus:outline-none focus:border-[var(--accent)] font-mono"
                         />
+                        {onOpenArtifact && (activeFilePreviewable || activeFileIsTest) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenArtifact({
+                                id: `gh-${selectedRepo.full_name}-${activeFile.path}`,
+                                title: activeFile.path,
+                                lang: activeFileExt || "kod",
+                                code: fileContent,
+                                mode: activeFileIsTest ? "test" : "preview",
+                              });
+                              onClose();
+                            }}
+                            className="px-3 py-1.5 rounded-lg gh-surface gh-surface-hover text-[var(--text)] text-xs font-medium flex items-center gap-1.5 transition border border-[var(--border)]"
+                          >
+                            {activeFileIsTest ? <FlaskConical className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                            <span>{activeFileIsTest ? "Uruchom testy" : "Podgląd HTML"}</span>
+                          </button>
+                        )}
                         {onSendFileToChat && (
                           <button
                             type="button"
@@ -523,7 +964,7 @@ export function GitHubManagerModal({
                               onSendFileToChat(selectedRepo.full_name, activeFile.path, fileContent);
                               onClose();
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[var(--text)] text-xs font-medium flex items-center gap-1.5 transition border border-[var(--border)]"
+                            className="px-3 py-1.5 rounded-lg gh-surface gh-surface-hover text-[var(--text)] text-xs font-medium flex items-center gap-1.5 transition border border-[var(--border)]"
                             title="Prześlij ten plik do czatu do edycji przez AI"
                           >
                             <Sparkles className="w-3.5 h-3.5" />
@@ -542,7 +983,7 @@ export function GitHubManagerModal({
                           href={`https://github.com/${selectedRepo.full_name}/blob/${selectedRepo.default_branch || "main"}/${activeFile.path}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[var(--text-muted)] hover:text-[var(--text)] transition border border-[var(--border)]"
+                          className="p-1.5 rounded-lg gh-surface gh-surface-hover text-[var(--text-muted)] hover:text-[var(--text)] transition border border-[var(--border)]"
                           title="Otwórz na GitHub"
                         >
                           <ExternalLink className="w-4 h-4" />
@@ -561,7 +1002,7 @@ export function GitHubManagerModal({
                         <textarea
                           value={fileContent}
                           onChange={(e) => setFileContent(e.target.value)}
-                          className="w-full h-full bg-[var(--bg)] text-[var(--text)] font-mono text-xs p-6 resize-none focus:outline-none leading-relaxed"
+                          className="w-full h-full bg-[var(--bg)] text-[var(--text)] font-mono text-xs p-3 sm:p-6 resize-none focus:outline-none leading-relaxed"
                           spellCheck={false}
                         />
                       )}
@@ -569,7 +1010,7 @@ export function GitHubManagerModal({
                   </div>
                 ) : (
                   <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 text-center bg-[var(--bg)]">
-                    <div className="w-12 h-12 rounded-2xl bg-white/5 text-[var(--text)] flex items-center justify-center border border-[var(--border)] mb-3">
+                    <div className="w-12 h-12 rounded-2xl gh-surface text-[var(--text)] flex items-center justify-center border border-[var(--border)] mb-3">
                       <Code2 className="w-6 h-6" />
                     </div>
                     <h3 className="text-base font-semibold text-[var(--text)] mb-1">{selectedRepo.name}</h3>
@@ -584,7 +1025,7 @@ export function GitHubManagerModal({
                           }}
                           className={`px-4 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition ${
                             activeRepo === selectedRepo.full_name
-                              ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                              ? "gh-alert-success"
                               : "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white"
                           }`}
                         >
@@ -600,7 +1041,7 @@ export function GitHubManagerModal({
                         href={selectedRepo.html_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-[var(--text)] text-xs font-medium flex items-center gap-2 transition border border-[var(--border)]"
+                        className="px-4 py-2 rounded-xl gh-surface gh-surface-hover text-[var(--text)] text-xs font-medium flex items-center gap-2 transition border border-[var(--border)]"
                       >
                         <ExternalLink className="w-4 h-4" /> Otwórz w GitHub
                       </a>
@@ -609,7 +1050,7 @@ export function GitHubManagerModal({
                 )
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 text-center bg-[var(--bg)]">
-                  <div className="w-16 h-16 rounded-2xl bg-white/5 text-[var(--text)] flex items-center justify-center border border-[var(--border)] mb-3">
+                  <div className="w-16 h-16 rounded-2xl gh-surface text-[var(--text)] flex items-center justify-center border border-[var(--border)] mb-3">
                     <Github className="w-8 h-8" />
                   </div>
                   <h3 className="text-lg font-semibold text-[var(--text)] mb-1">Wybierz repozytorium</h3>
@@ -625,8 +1066,8 @@ export function GitHubManagerModal({
 
       {/* Create Repo Modal Dialog */}
       {showCreate && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-fadeIn">
-          <div className="bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-2xl w-full max-w-md p-6 shadow-2xl text-[var(--text)]">
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4 animate-fadeIn">
+          <div className="bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl text-[var(--text)]">
             <h3 className="text-base font-bold text-[var(--text)] mb-1">Nowe Repozytorium GitHub</h3>
             <p className="text-xs text-[var(--text-muted)] mb-5">Utwórz repozytorium z automatycznym plikiem README.md</p>
             <form onSubmit={handleCreateRepo} className="space-y-4">
@@ -666,7 +1107,7 @@ export function GitHubManagerModal({
                 <button
                   type="button"
                   onClick={() => setShowCreate(false)}
-                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-[var(--text-muted)] hover:text-[var(--text)] text-xs font-medium transition border border-[var(--border)]"
+                  className="px-4 py-2 rounded-xl gh-surface gh-surface-hover text-[var(--text-muted)] hover:text-[var(--text)] text-xs font-medium transition border border-[var(--border)]"
                 >
                   Anuluj
                 </button>

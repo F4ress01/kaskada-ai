@@ -1,10 +1,12 @@
-import { lazy,Suspense,useRef } from "react";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
+import { Check, Info, AlertTriangle, X } from "lucide-react";
 import { RepoFileContext } from "./components/RepoFileContext";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { useAppController } from "./hooks/useAppController";
 import { Sidebar } from "./components/chat/Sidebar";
 import { TopBar } from "./components/chat/TopBar";
 import { ChatStage } from "./components/chat/ChatStage";
+import { HomePage } from "./components/HomePage";
 
 const AccountSettingsModal = lazy(() =>
   import("./components/AccountSettingsModal").then((m) => ({ default: m.AccountSettingsModal }))
@@ -15,7 +17,62 @@ const GitHubManagerModal = lazy(() =>
 
 export function App() {
   const app = useAppController();
-  const { setAttachmentNotice, theme, setTheme, sidebarOpen, setSidebarOpen, accountSettingsOpen, setAccountSettingsOpen, githubModalOpen, setGithubModalOpen, selectedGithubRepo, setSelectedGithubRepo, accountSettingsSection, keys, activeArtifact, setActiveArtifact, setPrompt, user, authReady, authBusy, accountNotice, profileName, profilePhotoUrl, textareaRef, scheduleCloudPrefSync, handleSaveKeys, handleDetectOllama, addRepoFileAttachment, handleGoogleSignIn, handleGithubSignIn, handleEmailSignIn, handleEmailRegister, handleResetPassword, handleResendVerification, handleRefreshAuth, handleUpdateProfile, handleChangeEmail, handleSignOut } = app;
+  const {
+    viewMode,
+    setViewMode,
+    toast,
+    dismissToast,
+    setAttachmentNotice,
+    theme,
+    setTheme,
+    sidebarOpen,
+    setSidebarOpen,
+    accountSettingsOpen,
+    setAccountSettingsOpen,
+    githubModalOpen,
+    setGithubModalOpen,
+    selectedGithubRepo,
+    setSelectedGithubRepo,
+    accountSettingsSection,
+    keys,
+    activeArtifact,
+    setActiveArtifact,
+    setPrompt,
+    user,
+    authReady,
+    authBusy,
+    accountNotice,
+    profileName,
+    profilePhotoUrl,
+    textareaRef,
+    scheduleCloudPrefSync,
+    handleSaveKeys,
+    handleDetectOllama,
+    addRepoFileAttachment,
+    refreshRepoTree,
+    sendRepoFileToAi,
+    handleGoogleSignIn,
+    handleGithubSignIn,
+    handleEmailSignIn,
+    handleEmailRegister,
+    handleResetPassword,
+    handleResendVerification,
+    handleRefreshAuth,
+    handleUpdateProfile,
+    handleChangeEmail,
+    handleSignOut,
+  } = app;
+
+  const [resizingArtifact, setResizingArtifact] = useState(false);
+
+  const repoFileContextValue = useMemo(
+    () => ({
+      addRepoFileAttachment,
+      refreshRepoTree,
+      sendRepoFileToAi,
+    }),
+    [addRepoFileAttachment, refreshRepoTree, sendRepoFileToAi]
+  );
 
   // Okna ładują się przy pierwszym otwarciu i zostają, żeby nie gubić ich stanu.
   const accountUsed = useRef(false);
@@ -24,35 +81,71 @@ export function App() {
   githubUsed.current ||= githubModalOpen;
 
   return (
-    <RepoFileContext.Provider value={addRepoFileAttachment}>
-    <div
-      className={[
-        "studio-shell",
-        sidebarOpen ? "sidebar-open" : "sidebar-closed",
-        activeArtifact ? "has-artifact" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
-      {sidebarOpen && (
+    <RepoFileContext.Provider value={repoFileContextValue}>
+      {viewMode === "home" ? (
+        <HomePage app={app} />
+      ) : (
         <div
-          className="sidebar-backdrop"
-          onClick={() => setSidebarOpen(false)}
-          aria-hidden="true"
-        />
+          className={[
+            "studio-shell",
+            sidebarOpen ? "sidebar-open" : "sidebar-closed",
+            activeArtifact ? "has-artifact" : "",
+            resizingArtifact ? "is-resizing" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          {sidebarOpen && (
+            <div
+              className="sidebar-backdrop"
+              onClick={() => setSidebarOpen(false)}
+              aria-hidden="true"
+            />
+          )}
+
+          {/* Lewa nawigacja */}
+          <Sidebar app={app} />
+
+          {/* Obszar roboczy */}
+          <main className="workspace">
+            <TopBar app={app} />
+            <ChatStage app={app} />
+          </main>
+
+          {/* Panel podglądu kodu */}
+          <ArtifactsPanel
+            artifact={activeArtifact}
+            theme={theme}
+            onResizingChange={setResizingArtifact}
+            onClose={() => setActiveArtifact(null)}
+          />
+        </div>
       )}
 
-      {/* Lewa nawigacja */}
-      <Sidebar app={app} />
-
-      {/* Obszar roboczy */}
-      <main className="workspace">
-        <TopBar app={app} />
-        <ChatStage app={app} />
-      </main>
-
-      {/* Panel podglądu kodu */}
-      <ArtifactsPanel artifact={activeArtifact} onClose={() => setActiveArtifact(null)} />
+      {toast && (
+        <div className="toast-container" role="status" aria-live="polite">
+          <div className={`toast-card is-${toast.tone}`}>
+            <span className="toast-icon">
+              {toast.tone === "success" ? (
+                <Check size={14} />
+              ) : toast.tone === "warn" ? (
+                <AlertTriangle size={14} />
+              ) : (
+                <Info size={14} />
+              )}
+            </span>
+            <span className="toast-msg">{toast.message}</span>
+            <button
+              type="button"
+              className="toast-close"
+              onClick={dismissToast}
+              aria-label="Zamknij powiadomienie"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {accountUsed.current && (
         <Suspense fallback={null}>
@@ -84,6 +177,7 @@ export function App() {
             onClose={() => setAccountSettingsOpen(false)}
             onSaveKeys={handleSaveKeys}
             onDetectOllama={handleDetectOllama}
+            onOpenGithubManager={() => setGithubModalOpen(true)}
           />
         </Suspense>
       )}
@@ -101,22 +195,27 @@ export function App() {
             onSendFileToChat={(repo, filePath, fileContent) => {
               setSelectedGithubRepo(repo);
               localStorage.setItem("kaskada_active_github_repo", repo);
+              setViewMode("chat");
               setPrompt((prev) =>
                 prev
                   ? `${prev}\n\nEdytuj plik \`${filePath}\` w repozytorium ${repo}: `
                   : `Edytuj plik \`${filePath}\` w repozytorium ${repo}: `
               );
               if (fileContent) {
-              const problem = addRepoFileAttachment(filePath, fileContent);
-              if (problem) setAttachmentNotice(problem);
-            }
-            setGithubModalOpen(false);
-              textareaRef.current?.focus();
+                const problem = addRepoFileAttachment(filePath, fileContent);
+                if (problem) setAttachmentNotice(problem);
+              }
+              setGithubModalOpen(false);
+              setTimeout(() => textareaRef.current?.focus(), 40);
             }}
+            onOpenArtifact={(art) => {
+              setViewMode("chat");
+              setActiveArtifact(art);
+            }}
+            onRefreshRepoTree={refreshRepoTree}
           />
         </Suspense>
       )}
-    </div>
     </RepoFileContext.Provider>
   );
 }

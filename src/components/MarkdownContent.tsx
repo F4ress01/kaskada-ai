@@ -1,9 +1,29 @@
-import { useState, Fragment } from "react";
-import { Play, Terminal, X, Check, Copy, PanelRightOpen, Loader2 } from "lucide-react";
+import { useState, Fragment, useMemo } from "react";
+import { Play, Terminal, X, Check, Copy, PanelRightOpen, Loader2, FlaskConical } from "lucide-react";
 import type { ArtifactItem } from "../types";
 import { runInSandbox } from "../services/sandbox";
+import { isTestCode, runTestsInSandbox, transpileRunnableCode, type TestRunReport } from "../services/testRunner";
 import { GitHubActionCard } from "./GitHubActionCard";
-import type { GitHubActionPayload } from "../services/githubService";
+import { GitHubBatchBar } from "./GitHubBatchBar";
+import { extractBatchGitHubWrites, tryParseGitHubAction } from "../utils/githubActions";
+import { tokenizeCode } from "../utils/syntaxHighlight";
+
+function HighlightedCode({ code, lang }: { code: string; lang: string }) {
+  const tokens = tokenizeCode(code, lang);
+  return (
+    <code className="font-mono">
+      {tokens.map((tok, i) =>
+        tok.type === "plain" ? (
+          <Fragment key={i}>{tok.text}</Fragment>
+        ) : (
+          <span key={i} className={`tok-${tok.type}`}>
+            {tok.text}
+          </span>
+        )
+      )}
+    </code>
+  );
+}
 
 export function isPreviewableLang(lang: string): boolean {
   const l = lang.toLowerCase();
@@ -32,34 +52,7 @@ export function extractLatestArtifact(text: string): ArtifactItem | null {
   return null;
 }
 
-export function tryParseGitHubAction(lang: string, code: string): GitHubActionPayload | null {
-  const l = lang.toLowerCase();
-  const isCandidate =
-    l === "github-action" ||
-    l === "github_action" ||
-    l === "github" ||
-    l === "gh" ||
-    l === "git" ||
-    l === "json";
-
-  if (!isCandidate) return null;
-
-  try {
-    const data = JSON.parse(code.trim());
-    if (
-      data &&
-      typeof data === "object" &&
-      typeof data.action === "string" &&
-      /^(commit|create_file|edit_file|pull_request|create_branch|read_file)$/i.test(data.action) &&
-      typeof data.repo === "string"
-    ) {
-      return data as GitHubActionPayload;
-    }
-  } catch {
-    // not JSON
-  }
-  return null;
-}
+export { tryParseGitHubAction };
 
 interface CodeBlockProps {
   lang: string;
@@ -85,8 +78,10 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
   }
 
   const l = lang.toLowerCase();
-  const canRun = isRunnableLang(l);
-  const canArtifact = Boolean(onOpenArtifact && code.length > 20);
+  const canPreview = isPreviewableLang(l);
+  const isTest = isTestCode(l, code);
+  const canRun = isRunnableLang(l) || l === "tsx" || l === "jsx";
+  const canArtifact = Boolean(onOpenArtifact && (canPreview || isTest || code.length > 20));
 
   const handleCopy = async () => {
     try {
@@ -98,6 +93,39 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
     }
   };
 
+  const formatReportText = (report: TestRunReport) => {
+    const header =
+      report.status === "error"
+        ? `Błąd: ${report.errorMessage}`
+        : `Wynik: ${report.passed}/${report.total} zaliczonych (${report.durationMs} ms)`;
+    const lines = report.cases.map(
+      (c) => `${c.status === "pass" ? "✓" : "✕"} [${c.suite}] ${c.name}${c.error ? `\n  ${c.error}` : ""}`
+    );
+    return [header, ...lines, ...(report.logs.length ? ["--- Konsola ---", ...report.logs] : [])].join("\n");
+  };
+
+  const handleRunTests = () => {
+    if (onOpenArtifact) {
+      onOpenArtifact({
+        id: `test-${l}-${code.length}`,
+        title: "Testy w przeglądarce",
+        lang: l,
+        code,
+        mode: "test",
+      });
+      return;
+    }
+    if (running) return;
+    setRunning(true);
+    setOutput("Uruchamianie testów...");
+    runTestsInSandbox(l, code, (report) => {
+      setOutput(formatReportText(report));
+      if (report.status !== "running") {
+        setRunning(false);
+      }
+    });
+  };
+
   const handleRun = async () => {
     if (running) return;
     setRunning(true);
@@ -106,10 +134,13 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
     try {
       if (l === "python" || l === "py") {
         await runInSandbox("python", code, setOutput);
-      } else if (l === "javascript" || l === "js") {
-        await runInSandbox("javascript", code, setOutput);
       } else {
-        setOutput("Wykonanie TypeScript jest wspierane bezpośrednio po kompilacji JS.");
+        const compiled = transpileRunnableCode(l, code);
+        if (compiled.error) {
+          setOutput(`Błąd kompilacji: ${compiled.error}`);
+        } else {
+          await runInSandbox("javascript", compiled.js, setOutput);
+        }
       }
     } finally {
       setRunning(false);
@@ -121,7 +152,18 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
       <div className="code-block-head">
         <span className="code-block-lang font-mono">{lang}</span>
         <div className="code-block-actions">
-          {canRun && (
+          {isTest && (
+            <button
+              type="button"
+              className="code-action-btn is-accent"
+              onClick={handleRunTests}
+              title="Uruchom testy w panelu podglądu jak stronę HTML"
+            >
+              <FlaskConical size={13} />
+              <span>Uruchom testy</span>
+            </button>
+          )}
+          {canRun && !isTest && (
             <button
               type="button"
               className="code-action-btn is-accent"
@@ -133,18 +175,17 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
               <span>{running ? "Uruchamianie..." : "Uruchom"}</span>
             </button>
           )}
-          {canArtifact && (
+          {canArtifact && !isTest && (
             <button
               type="button"
               className="code-action-btn"
               onClick={() =>
                 onOpenArtifact?.({
                   id: `${lang}-${code.length}`,
-                  title: isPreviewableLang(lang)
-                    ? `Podgląd ${lang.toUpperCase()}`
-                    : `Fragment (${lang})`,
+                  title: canPreview ? `Podgląd ${lang.toUpperCase()}` : `Fragment (${lang})`,
                   lang,
                   code,
+                  mode: canPreview ? "preview" : "code",
                 })
               }
             >
@@ -159,7 +200,7 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
         </div>
       </div>
       <pre>
-        <code className="font-mono">{code}</code>
+        <HighlightedCode code={code} lang={lang} />
       </pre>
 
       {output !== null && (
@@ -412,6 +453,13 @@ export function MarkdownContent({
   onOpenGithubModal?: () => void;
 }) {
   const blocks = content.split(/(```[\s\S]*?```)/g);
+  const lastBlock = blocks[blocks.length - 1] ?? "";
+  const hasUnclosedFence = lastBlock.includes("```") && !(lastBlock.startsWith("```") && lastBlock.endsWith("```"));
+  const batchWrites = useMemo(
+    () => (hasUnclosedFence ? [] : extractBatchGitHubWrites(content)),
+    [content, hasUnclosedFence]
+  );
+
   return (
     <div className="md-root">
       {blocks.map((block, index) => {
@@ -434,13 +482,16 @@ export function MarkdownContent({
         const unclosedIdx = block.indexOf("```");
         if (index === blocks.length - 1 && unclosedIdx !== -1) {
           const before = block.slice(0, unclosedIdx);
-          const partialBlock = block.slice(unclosedIdx + 3).replace(/^[a-zA-Z0-9_+-]+\n/, "");
+          const rawPartial = block.slice(unclosedIdx + 3);
+          const partialMatch = rawPartial.match(/^([a-zA-Z0-9_+-]+)\n([\s\S]*)$/);
+          const partialLang = partialMatch ? partialMatch[1] : "kod";
+          const partialBlock = partialMatch ? partialMatch[2] : rawPartial;
           return (
             <Fragment key={index}>
               {before ? renderMarkdownTextBlock(before, `pre-${index}`) : null}
               <div className="code-block">
                 <pre>
-                  <code className="font-mono">{partialBlock}</code>
+                  <HighlightedCode code={partialBlock} lang={partialLang} />
                 </pre>
               </div>
             </Fragment>
@@ -449,6 +500,10 @@ export function MarkdownContent({
 
         return <Fragment key={index}>{renderMarkdownTextBlock(block, `blk-${index}`)}</Fragment>;
       })}
+
+      {batchWrites.length >= 2 && (
+        <GitHubBatchBar items={batchWrites} onOpenConnectModal={onOpenGithubModal} />
+      )}
     </div>
   );
 }

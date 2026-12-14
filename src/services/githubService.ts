@@ -55,6 +55,41 @@ export interface GitHubActionResult {
 const GITHUB_API_BASE = "https://api.github.com";
 const GITHUB_TOKEN_KEY = "kaskada_github_token";
 
+export class GitHubHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+function contentsUrl(owner: string, repo: string, path: string): string {
+  const segments = path.replace(/^\/+/, "").split("/");
+  if (segments.some((part) => part === "." || part === "..")) {
+    throw new Error(`Niedozwolona ścieżka: ${path}`);
+  }
+  if ([owner, repo].some((part) => !/^[A-Za-z0-9_.-]+$/.test(part) || part === "." || part === "..")) {
+    throw new Error(`Nieprawidłowe repozytorium: ${owner}/${repo}`);
+  }
+  const safePath = segments.map(encodeURIComponent).join("/");
+  return `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${safePath}`;
+}
+
+export async function getDefaultBranch(token: string, owner: string, repo: string): Promise<string> {
+  const res = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}`, { headers: getHeaders(token) });
+  if (!res.ok) throw new GitHubHttpError(`Nie udało się otworzyć repozytorium (${res.status}).`, res.status);
+  const data = await res.json();
+  return data.default_branch || "main";
+}
+
+async function branchExists(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
+  const res = await fetch(
+    `${GITHUB_API_BASE}/repos/${owner}/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
+    { headers: getHeaders(token) }
+  );
+  if (res.ok) return true;
+  if (res.status === 404) return false;
+  throw new GitHubHttpError(`Nie udało się sprawdzić gałęzi (${res.status}).`, res.status);
+}
+
 export function getStoredGitHubToken(): string {
   if (typeof window === "undefined") return "";
   return localStorage.getItem(GITHUB_TOKEN_KEY) || "";
@@ -128,7 +163,7 @@ export async function fetchRepoContents(
   repo: string,
   path = ""
 ): Promise<GitHubContentItem[]> {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${path}`;
+  const url = contentsUrl(owner, repo, path);
   const res = await fetch(url, {
     headers: getHeaders(token),
   });
@@ -151,17 +186,21 @@ export async function getFileContent(
   ref?: string
 ): Promise<{ content: string; sha: string }> {
   const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${path}${query}`;
+  const url = `${contentsUrl(owner, repo, path)}${query}`;
   const res = await fetch(url, {
     headers: getHeaders(token),
   });
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Błąd pobierania pliku (${res.status}): ${errText || res.statusText}`);
+    throw new GitHubHttpError(`Błąd pobierania pliku (${res.status}): ${errText || res.statusText}`, res.status);
   }
   const data = await res.json();
+  if (Array.isArray(data) || data.encoding !== "base64") {
+    // Pliki >1 MB i katalogi nie mają treści — pusty wynik groziłby nadpisaniem pliku.
+    throw new Error(`Nie można odczytać "${path}" (katalog albo plik większy niż 1 MB).`);
+  }
   let decoded = "";
-  if (data.content && data.encoding === "base64") {
+  if (data.content) {
     try {
       const cleaned = data.content.replace(/\s/g, "");
       const binString = atob(cleaned);
@@ -184,7 +223,7 @@ export async function updateFileContent(
   sha: string,
   branch = "main"
 ): Promise<{ commitSha: string; htmlUrl?: string }> {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${path}`;
+  const url = contentsUrl(owner, repo, path);
   const encodedContent = btoa(unescape(encodeURIComponent(content)));
 
   const res = await fetch(url, {
@@ -218,20 +257,12 @@ export async function createOrUpdateFile(
   content: string,
   message: string,
   branch = "main",
-  existingSha?: string
+  /** sha z podglądu zmian; null = plik ma być nowy. GitHub odrzuci zapis, jeśli plik się zmienił. */
+  expectedSha: string | null = null
 ): Promise<{ commitSha: string; htmlUrl?: string }> {
-  let sha = existingSha;
-  if (!sha) {
-    try {
-      const existing = await getFileContent(token, owner, repo, path, branch);
-      sha = existing.sha;
-    } catch {
-      // File does not exist yet; creating fresh
-      sha = undefined;
-    }
-  }
+  const sha = expectedSha;
 
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${path}`;
+  const url = contentsUrl(owner, repo, path);
   const encodedContent = btoa(unescape(encodeURIComponent(content)));
 
   const bodyPayload: Record<string, unknown> = {
@@ -367,6 +398,100 @@ export async function parseOwnerAndRepo(
   return { owner: user.login, repo: cleaned };
 }
 
+export interface CommitPreview {
+  owner: string;
+  repo: string;
+  path: string;
+  branch: string;
+  defaultBranch: string;
+  branchExists: boolean;
+  before: string;
+  after: string;
+  /** true, gdy plik na gałęzi docelowej różni się od wersji z gałęzi domyślnej */
+  differsFromDefault: boolean;
+  /** null = nowy plik */
+  sha: string | null;
+}
+
+export function suggestBranchName(date = new Date()): string {
+  return `kaskada/zmiany-${date.toISOString().slice(0, 10)}`;
+}
+
+export async function previewCommit(
+  token: string,
+  payload: GitHubActionPayload,
+  branchOverride?: string
+): Promise<CommitPreview> {
+  if (!payload.path) throw new Error("Wymagana jest ścieżka do pliku (pole 'path').");
+  if (typeof payload.content !== "string") {
+    throw new Error("Brak pola 'content' — commit wyczyściłby plik.");
+  }
+  const { owner, repo } = await parseOwnerAndRepo(token, payload.repo);
+  const defaultBranch = await getDefaultBranch(token, owner, repo);
+  // Gałąź domyślna tylko wtedy, gdy użytkownik sam ją wpisze w podglądzie.
+  const proposed = payload.branch && payload.branch !== defaultBranch ? payload.branch : suggestBranchName();
+  const branch = branchOverride?.trim() || proposed;
+  const exists = await branchExists(token, owner, repo, branch);
+
+  let before = "";
+  let sha: string | null = null;
+  try {
+    const file = await getFileContent(token, owner, repo, payload.path, exists ? branch : defaultBranch);
+    before = file.content;
+    sha = file.sha;
+  } catch (err) {
+    if (!(err instanceof GitHubHttpError && err.status === 404)) throw err;
+  }
+  let differsFromDefault = false;
+  if (exists && branch !== defaultBranch) {
+    try {
+      differsFromDefault = (await getFileContent(token, owner, repo, payload.path, defaultBranch)).content !== before;
+    } catch {
+      differsFromDefault = sha !== null;
+    }
+  }
+  return {
+    differsFromDefault,
+    owner,
+    repo,
+    path: payload.path,
+    branch,
+    defaultBranch,
+    branchExists: exists,
+    before,
+    after: payload.content,
+    sha,
+  };
+}
+
+export async function applyCommit(
+  token: string,
+  preview: CommitPreview,
+  message?: string
+): Promise<GitHubActionResult> {
+  const { owner, repo, path, branch } = preview;
+  if (!preview.branchExists) {
+    await createBranch(token, owner, repo, branch, preview.defaultBranch);
+  }
+  const res = await createOrUpdateFile(
+    token,
+    owner,
+    repo,
+    path,
+    preview.after,
+    message || `Aktualizacja ${path} przez Kaskada AI`,
+    branch,
+    preview.sha
+  );
+  return {
+    success: true,
+    message: `Zapisano ${path} w gałęzi ${branch}.`,
+    url: res.htmlUrl || `https://github.com/${owner}/${repo}/blob/${branch}/${path}`,
+    sha: res.commitSha,
+  };
+}
+
+/** Akcje inne niż commit (commit idzie przez previewCommit + applyCommit). */
 export async function executeGitHubAction(
   token: string,
   actionPayload: GitHubActionPayload
@@ -379,40 +504,13 @@ export async function executeGitHubAction(
   const action = actionPayload.action.toLowerCase();
 
   switch (action) {
-    case "commit":
-    case "create_file":
-    case "edit_file": {
-      if (!actionPayload.path) {
-        throw new Error("Wymagana jest ścieżka do pliku (pole 'path').");
-      }
-      const branch = actionPayload.branch || "main";
-      const message = actionPayload.message || `Aktualizacja ${actionPayload.path} przez Kaskada AI`;
-      const content = actionPayload.content ?? "";
-
-      const res = await createOrUpdateFile(
-        token,
-        owner,
-        repo,
-        actionPayload.path,
-        content,
-        message,
-        branch
-      );
-
-      return {
-        success: true,
-        message: `Pomyślnie zapisano plik ${actionPayload.path} w gałęzi ${branch}.`,
-        url: res.htmlUrl || `https://github.com/${owner}/${repo}/blob/${branch}/${actionPayload.path}`,
-        sha: res.commitSha,
-      };
-    }
-
     case "create_branch": {
       const branchName = actionPayload.branch || actionPayload.head;
       if (!branchName) {
         throw new Error("Wymagana jest nazwa nowej gałęzi (pole 'branch').");
       }
-      const fromBranch = actionPayload.fromBranch || actionPayload.base || "main";
+      const fromBranch =
+        actionPayload.fromBranch || actionPayload.base || (await getDefaultBranch(token, owner, repo));
       const res = await createBranch(token, owner, repo, branchName, fromBranch);
 
       return {
@@ -430,7 +528,7 @@ export async function executeGitHubAction(
       if (!head) {
         throw new Error("Wymagana jest nazwa gałęzi źródłowej PR (pole 'head').");
       }
-      const base = actionPayload.base || "main";
+      const base = actionPayload.base || (await getDefaultBranch(token, owner, repo));
 
       const res = await createPullRequest(token, owner, repo, title, body, head, base);
 
@@ -446,12 +544,19 @@ export async function executeGitHubAction(
       if (!actionPayload.path) {
         throw new Error("Wymagana jest ścieżka do pliku (pole 'path').");
       }
-      const branch = actionPayload.branch || "main";
+      let branch = actionPayload.branch;
+      if (!branch) {
+        // Po commicie z dzisiaj czytamy z gałęzi roboczej, żeby kolejna zmiana nie cofnęła poprzedniej.
+        const working = suggestBranchName();
+        branch = (await branchExists(token, owner, repo, working))
+          ? working
+          : await getDefaultBranch(token, owner, repo);
+      }
       const fileData = await getFileContent(token, owner, repo, actionPayload.path, branch);
 
       return {
         success: true,
-        message: `Pomyślnie odczytano plik ${actionPayload.path} (${fileData.content.length} znaków).`,
+        message: `Pomyślnie odczytano plik ${actionPayload.path} z gałęzi ${branch} (${fileData.content.length} znaków).`,
         content: fileData.content,
         sha: fileData.sha,
         url: `https://github.com/${owner}/${repo}/blob/${branch}/${actionPayload.path}`,

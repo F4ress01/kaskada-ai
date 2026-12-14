@@ -33,6 +33,8 @@ export interface ModelConfig {
   unknownTokenResponses: number;
   exhausted: boolean;
   exhaustReason: string;
+  retryAt?: number;
+  custom?: boolean;
   enabled: boolean;
   inputPer1MUsd?: number | null;
   outputPer1MUsd?: number | null;

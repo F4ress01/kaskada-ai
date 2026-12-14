@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { collapseDiff, diffLines } from "../utils/diff";
+import { RepoFileContext } from "./RepoFileContext";
 import {
   GitCommit,
   GitPullRequest,
@@ -14,8 +16,11 @@ import {
   Play,
 } from "lucide-react";
 import {
+  applyCommit,
   executeGitHubAction,
   getStoredGitHubToken,
+  previewCommit,
+  type CommitPreview,
   type GitHubActionPayload,
   type GitHubActionResult,
 } from "../services/githubService";
@@ -32,26 +37,89 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
   const [error, setError] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
 
-  const token = getStoredGitHubToken();
+  const [preview, setPreview] = useState<CommitPreview | null>(null);
+  const [branchDraft, setBranchDraft] = useState("");
+  const [notice, setNotice] = useState("");
+  const addRepoFile = useContext(RepoFileContext);
 
-  const handleExecute = async () => {
+  const token = getStoredGitHubToken();
+  const action = payload.action?.toLowerCase();
+  const isCommit = action === "commit" || action === "create_file" || action === "edit_file";
+
+  useEffect(() => {
+    setPreview(null);
+    setResult(null);
+    setError(null);
+    setNotice("");
+  }, [rawJson]);
+
+  const run = async (work: () => Promise<void>) => {
     if (!token) {
       if (onOpenConnectModal) onOpenConnectModal();
       else setError("Połącz konto GitHub w ustawieniach lub panelu bocznym.");
       return;
     }
-
     setExecuting(true);
     setError(null);
     try {
-      const res = await executeGitHubAction(token, payload);
-      setResult(res);
+      await work();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Wystąpił błąd podczas wykonywania akcji na GitHubie.");
     } finally {
       setExecuting(false);
     }
   };
+
+  const loadPreview = (branch?: string) =>
+    run(async () => {
+      const next = await previewCommit(token, payload, branch);
+      setPreview(next);
+      setBranchDraft(next.branch);
+    });
+
+  const handleExecute = () => {
+    if (isCommit) {
+      if (!preview || branchDraft.trim() !== preview.branch) return loadPreview(branchDraft);
+      return run(async () => {
+        try {
+          setResult(await applyCommit(token, preview, payload.message));
+        } catch (err) {
+          setPreview(null); // gałąź mogła już powstać, a plik się zmienić — wczytaj od nowa
+          throw err;
+        }
+      });
+    }
+    return run(async () => {
+      const res = await executeGitHubAction(token, payload);
+      setResult(res);
+      if (action === "read_file" && res.content !== undefined && payload.path && addRepoFile) {
+        setNotice(
+          addRepoFile(payload.path, res.content) ??
+            "Plik dodany do następnej wiadomości — wyślij ją, aby model zobaczył treść."
+        );
+      }
+    });
+  };
+
+  const openPullRequest = () =>
+    run(async () => {
+      if (!preview) return;
+      const res = await executeGitHubAction(token, {
+        action: "pull_request",
+        repo: `${preview.owner}/${preview.repo}`,
+        head: preview.branch,
+        base: preview.defaultBranch,
+        title: payload.message || `Aktualizacja ${preview.path}`,
+      });
+      setNotice(`${res.message} ${res.url ?? ""}`);
+    });
+
+  const diff = preview ? diffLines(preview.before, preview.after) : [];
+  const removed = diff.filter((l) => l.type === "del").length;
+  const beforeLines = preview?.before ? preview.before.split("\n").length : 0;
+  const risky = beforeLines > 10 && removed / beforeLines > 0.3;
+  const clipped = Boolean(preview?.after.includes("[...plik ucięty"));
+  const needsPreview = isCommit && (!preview || branchDraft.trim() !== preview.branch);
 
   const getActionBadge = () => {
     switch (payload.action?.toLowerCase()) {
@@ -142,8 +210,8 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
             </div>
           ) : (
             <button
-              onClick={handleExecute}
-              disabled={executing}
+              onClick={() => void handleExecute()}
+              disabled={executing || (!needsPreview && clipped)}
               className="px-4 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm disabled:opacity-50"
             >
               {executing ? (
@@ -164,7 +232,9 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
               ) : (
                 <>
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Zatwierdź i wykonaj na GitHubie</span>
+                  <span>
+                    {needsPreview ? "Sprawdź zmiany" : "Zatwierdź i wykonaj na GitHubie"}
+                  </span>
                 </>
               )}
             </button>
@@ -188,6 +258,68 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
             {payload.body}
           </div>
         )}
+
+        {preview && !result && (
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <span className="shrink-0">Gałąź:</span>
+              <input
+                value={branchDraft}
+                onChange={(e) => setBranchDraft(e.target.value)}
+                className="flex-1 min-w-0 bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 font-mono text-[var(--text)]"
+              />
+              <span className="shrink-0">{preview.branchExists ? "istnieje" : "zostanie utworzona"}</span>
+            </label>
+            {preview.branch === preview.defaultBranch && (
+              <p className="text-xs text-amber-400">Uwaga: zapisujesz bezpośrednio na {preview.defaultBranch}.</p>
+            )}
+            {preview.differsFromDefault && (
+              <p className="text-xs text-amber-400">
+                Na gałęzi {preview.branch} ten plik różni się już od {preview.defaultBranch}. Diff pokazuje zmiany względem {preview.branch}.
+              </p>
+            )}
+            {risky && (
+              <p className="text-xs text-red-300">
+                Uwaga: ta zmiana usuwa {removed} z {beforeLines} linii. Sprawdź, czy model nie zgubił części pliku.
+              </p>
+            )}
+            {clipped && (
+              <p className="text-xs text-red-300">Treść zawiera znacznik ucięcia — commit zablokowany.</p>
+            )}
+            <pre className="text-xs font-mono max-h-72 overflow-auto rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3">
+              {preview.before === preview.after
+                ? "Brak różnic."
+                : collapseDiff(diff).map((line, i) => (
+                    <div
+                      key={i}
+                      className={
+                        line.type === "add"
+                          ? "text-emerald-400"
+                          : line.type === "del"
+                            ? "text-red-400"
+                            : "text-[var(--text-muted)]"
+                      }
+                    >
+                      {line.type === "add" ? "+ " : line.type === "del" ? "- " : "  "}
+                      {line.text}
+                    </div>
+                  ))}
+            </pre>
+          </div>
+        )}
+
+        {result?.success && preview && preview.branch !== preview.defaultBranch && (
+          <button
+            type="button"
+            onClick={() => void openPullRequest()}
+            disabled={executing}
+            className="text-xs underline text-[var(--text)] disabled:opacity-50"
+          >
+            Utwórz Pull Request z gałęzi {preview.branch}
+          </button>
+        )}
+
+        {notice && <p className="text-xs text-[var(--text-muted)] break-words">{notice}</p>}
 
         {/* Error message */}
         {error && (

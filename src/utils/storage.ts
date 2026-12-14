@@ -1,4 +1,5 @@
 import { DEFAULT_MODELS } from "../data/models";
+import { mergeSavedModels } from "./models";
 import type {
   ApiKeys,
   ChatMessage,
@@ -101,29 +102,7 @@ export function loadModels(): ModelConfig[] {
   try {
     const raw = localStorage.getItem(MODELS_STORAGE);
     if (raw) {
-      const saved = JSON.parse(raw) as ModelConfig[];
-      const savedById = new Map(saved.map((m) => [m.id, m]));
-      const merged: ModelConfig[] = saved.map((m) => {
-        const def = DEFAULT_MODELS.find((d) => d.id === m.id);
-        return {
-          ...m,
-          family: m.family || def?.family || "Inne",
-          usedTokens: typeof m.usedTokens === "number" ? m.usedTokens : 0,
-          unknownTokenResponses:
-            typeof m.unknownTokenResponses === "number" ? m.unknownTokenResponses : 0,
-          inputPer1MUsd:
-            typeof m.inputPer1MUsd === "number" ? m.inputPer1MUsd : (def?.inputPer1MUsd ?? null),
-          outputPer1MUsd:
-            typeof m.outputPer1MUsd === "number" ? m.outputPer1MUsd : (def?.outputPer1MUsd ?? null),
-          isFree: typeof m.isFree === "boolean" ? m.isFree : def?.isFree,
-        };
-      });
-      for (const def of DEFAULT_MODELS) {
-        if (!savedById.has(def.id)) {
-          merged.push(structuredClone(def));
-        }
-      }
-      return merged;
+      return mergeSavedModels(JSON.parse(raw) as ModelConfig[]);
     }
   } catch {
     // fallback
@@ -143,6 +122,31 @@ export function saveSystemPrompt(prompt: string): void {
   localStorage.setItem(SYSTEM_PROMPT_STORAGE, prompt);
 }
 
+const CLIPPED_MARK = "\n[...plik ucięty przy zapisie — nie nadpisuj go na podstawie tej kopii...]";
+
+export function clampAttachmentText(text: string, maxLen: number): string {
+  return text.length <= maxLen ? text : text.slice(0, maxLen - CLIPPED_MARK.length) + CLIPPED_MARK;
+}
+
+const DATA_OWNER_STORAGE = "cascade_data_owner_v1";
+const KEEP_ON_CLEAR = new Set(["cascade_theme_v1"]);
+
+/** Usuwa z przeglądarki wszystko, co należy do użytkownika (klucze, token, czaty). */
+export function clearUserData(): void {
+  Object.keys(localStorage)
+    .filter((k) => /^(cascade|kaskada)_/.test(k) && !KEEP_ON_CLEAR.has(k))
+    .forEach((k) => localStorage.removeItem(k));
+}
+
+/** Zwraca true, gdy wyczyszczono dane poprzedniego konta (trzeba przeładować stronę). */
+export function claimLocalData(uid: string): boolean {
+  const owner = localStorage.getItem(DATA_OWNER_STORAGE);
+  const foreign = Boolean(owner && owner !== uid);
+  if (foreign) clearUserData();
+  localStorage.setItem(DATA_OWNER_STORAGE, uid);
+  return foreign;
+}
+
 export function sanitizeMessagesForLocalStorage(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((msg) => ({
     ...msg,
@@ -151,10 +155,7 @@ export function sanitizeMessagesForLocalStorage(messages: ChatMessage[]): ChatMe
       ...att,
       // Avoid exceeding browser localStorage quota with multi-MB image data URLs
       dataUrl: att.dataUrl && att.dataUrl.length <= 120_000 ? att.dataUrl : undefined,
-      textContent:
-        att.textContent && att.textContent.length > 16_000
-          ? att.textContent.slice(0, 16_000)
-          : att.textContent,
+      textContent: att.textContent && clampAttachmentText(att.textContent, 16_000),
     })),
   }));
 }

@@ -1,39 +1,19 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
+import { classifyProviderError, ProviderApiError } from "./errors";
+import { readSse } from "./sse";
 
-export class ProviderApiError extends Error {
-  status?: number;
-  constructor(message: string, status?: number) {
-    super(message);
-    this.name = "ProviderApiError";
-    this.status = status;
-  }
-}
+export { ProviderApiError };
 
 export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
 export function isQuotaOrUnavailableError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const status = err instanceof ProviderApiError ? err.status : undefined;
-  const msg = err.message.toLowerCase();
-  return (
-    status === 429 ||
-    status === 402 ||
-    status === 404 ||
-    status === 410 ||
-    status === 502 ||
-    status === 503 ||
-    msg.includes("rate") ||
-    msg.includes("quota") ||
-    msg.includes("limit") ||
-    msg.includes("exceeded") ||
-    msg.includes("exhausted") ||
-    msg.includes("overloaded") ||
-    msg.includes("resource_exhausted") ||
-    msg.includes("not found")
-  );
+  return classifyProviderError(err) !== null;
 }
+
+export const TRUNCATED_NOTE =
+  "\n\n> ⚠️ Odpowiedź została ucięta z powodu limitu długości modelu. Napisz „kontynuuj”, aby dostać resztę.";
 
 async function safeParseJson<T>(res: Response): Promise<T | null> {
   const contentType = res.headers.get("content-type") || "";
@@ -44,58 +24,6 @@ async function safeParseJson<T>(res: Response): Promise<T | null> {
     return (await res.json()) as T;
   } catch {
     return null;
-  }
-}
-
-async function readNormalizedSseStream(
-  response: Response,
-  onEvent: (data: {
-    type?: string;
-    text?: string;
-    tokens?: number | null;
-    inputTokens?: number | null;
-    outputTokens?: number | null;
-    message?: string;
-    status?: number;
-  }) => void,
-  signal?: AbortSignal
-): Promise<void> {
-  if (!response.body) throw new ProviderApiError("Brak strumienia odpowiedzi");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  try {
-    while (true) {
-      if (signal?.aborted) throw new DOMException("Przerwano", "AbortError");
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === "[DONE]") continue;
-        try {
-          onEvent(
-            JSON.parse(payload) as {
-              type?: string;
-              text?: string;
-              tokens?: number | null;
-              inputTokens?: number | null;
-              outputTokens?: number | null;
-              message?: string;
-              status?: number;
-            }
-          );
-        } catch {
-          // ignore malformed keepalive events
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
   }
 }
 
@@ -266,74 +194,43 @@ async function streamDirectFromOllama({
     );
   }
 
-  if (!res.body) throw new ProviderApiError("Brak strumienia odpowiedzi z Ollamy");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let inputTokens: number | null = null;
   let outputTokens: number | null = null;
   let totalTokens: number | null = null;
+  let truncated = false;
   const typer = createSmoothTextStreamer(onChunk, signal);
 
   try {
-    while (true) {
-      if (signal?.aborted) throw new DOMException("Przerwano", "AbortError");
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === "[DONE]") continue;
-        try {
-          const event = JSON.parse(payload) as {
-            choices?: Array<{ delta?: { content?: string } }>;
-            usage?: {
-              prompt_tokens?: number;
-              completion_tokens?: number;
-              total_tokens?: number;
-            };
-          };
-          const delta = event.choices?.[0]?.delta?.content ?? "";
-          if (delta) {
-            typer.push(delta);
-          }
-          if (event.usage) {
-            if (typeof event.usage.prompt_tokens === "number") {
-              inputTokens = event.usage.prompt_tokens;
-            }
-            if (typeof event.usage.completion_tokens === "number") {
-              outputTokens = event.usage.completion_tokens;
-            }
-            if (typeof event.usage.total_tokens === "number") {
-              totalTokens = event.usage.total_tokens;
-            }
-          }
-        } catch {
-          // ignore keepalives
-        }
-      }
-    }
+    await readSse(
+      res,
+      (event) => {
+        const errObj = event.error as { message?: string } | undefined;
+        if (errObj) throw new ProviderApiError(errObj.message || "Błąd Ollamy", 500);
+        const choices = event.choices as
+          | Array<{ delta?: { content?: string }; finish_reason?: string }>
+          | undefined;
+        if (choices?.[0]?.finish_reason === "length") truncated = true;
+        const delta = choices?.[0]?.delta?.content ?? "";
+        if (delta) typer.push(delta);
+        const usage = event.usage as
+          | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+          | undefined;
+        if (typeof usage?.prompt_tokens === "number") inputTokens = usage.prompt_tokens;
+        if (typeof usage?.completion_tokens === "number") outputTokens = usage.completion_tokens;
+        if (typeof usage?.total_tokens === "number") totalTokens = usage.total_tokens;
+      },
+      signal
+    );
   } catch (err) {
     typer.abortCleanup();
     throw err;
-  } finally {
-    reader.releaseLock();
   }
 
   const generationMs = Math.round(performance.now() - start);
   let reply = await typer.finish();
   if (!reply) reply = "(Brak treści odpowiedzi)";
-  return {
-    reply,
-    tokens: totalTokens,
-    inputTokens,
-    outputTokens,
-    ms: generationMs,
-  };
+  if (truncated) reply += TRUNCATED_NOTE;
+  return { reply, tokens: totalTokens, inputTokens, outputTokens, ms: generationMs };
 }
 
 export interface StreamParams {
@@ -419,22 +316,26 @@ export async function streamFromModel({
   let totalTokens: number | null = null;
   let inputTokens: number | null = null;
   let outputTokens: number | null = null;
+  let truncated = false;
+  let completed = false;
   const typer = createSmoothTextStreamer(onChunk, signal);
 
   try {
-    await readNormalizedSseStream(
+    await readSse(
       res,
       (event) => {
         if (event.type === "error") {
           throw new ProviderApiError(
-            event.message || "Błąd strumienia odpowiedzi",
-            event.status ?? 500
+            typeof event.message === "string" ? event.message : "Błąd strumienia odpowiedzi",
+            typeof event.status === "number" ? event.status : 500
           );
         }
-        if (event.type === "delta" && event.text) {
+        if (event.type === "delta" && typeof event.text === "string") {
           typer.push(event.text);
         }
         if (event.type === "done") {
+          completed = true;
+          truncated = event.truncated === true;
           if (typeof event.tokens === "number") totalTokens = event.tokens;
           if (typeof event.inputTokens === "number") inputTokens = event.inputTokens;
           if (typeof event.outputTokens === "number") outputTokens = event.outputTokens;
@@ -442,6 +343,9 @@ export async function streamFromModel({
       },
       signal
     );
+    if (!completed) {
+      throw new ProviderApiError("Połączenie z dostawcą zostało przerwane przed końcem odpowiedzi.", 502);
+    }
   } catch (err) {
     typer.abortCleanup();
     throw err;
@@ -450,6 +354,7 @@ export async function streamFromModel({
   const generationMs = Math.round(performance.now() - start);
   let reply = await typer.finish();
   if (!reply) reply = "(Brak treści odpowiedzi)";
+  if (truncated) reply += TRUNCATED_NOTE;
   return {
     reply,
     tokens: totalTokens,

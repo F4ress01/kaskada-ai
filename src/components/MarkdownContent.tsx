@@ -1,43 +1,9 @@
 import { useState, Fragment } from "react";
 import { Play, Terminal, X, Check, Copy, PanelRightOpen, Loader2 } from "lucide-react";
 import type { ArtifactItem } from "../types";
+import { runInSandbox } from "../services/sandbox";
 import { GitHubActionCard } from "./GitHubActionCard";
 import type { GitHubActionPayload } from "../services/githubService";
-
-declare global {
-  interface Window {
-    loadPyodide: (config?: { indexURL?: string }) => Promise<{
-      runPythonAsync: (code: string) => Promise<unknown>;
-      setStdout: (options: { batched: (text: string) => void }) => void;
-      setStderr: (options: { batched: (text: string) => void }) => void;
-    }>;
-  }
-}
-
-let pyodideInstance: Promise<any> | null = null;
-function getPyodide() {
-  if (!pyodideInstance) {
-    if (typeof window === "undefined") return Promise.reject(new Error("Brak okna przeglądarki"));
-    pyodideInstance = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js";
-      script.async = true;
-      script.onload = async () => {
-        try {
-          const py = await window.loadPyodide({
-            indexURL: "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/",
-          });
-          resolve(py);
-        } catch (err) {
-          reject(err);
-        }
-      };
-      script.onerror = () => reject(new Error("Nie udało się pobrać środowiska Pyodide."));
-      document.head.appendChild(script);
-    });
-  }
-  return pyodideInstance;
-}
 
 export function isPreviewableLang(lang: string): boolean {
   const l = lang.toLowerCase();
@@ -84,7 +50,8 @@ export function tryParseGitHubAction(lang: string, code: string): GitHubActionPa
       data &&
       typeof data === "object" &&
       typeof data.action === "string" &&
-      (typeof data.repo === "string" || typeof data.path === "string")
+      /^(commit|create_file|edit_file|pull_request|create_branch|read_file)$/i.test(data.action) &&
+      typeof data.repo === "string"
     ) {
       return data as GitHubActionPayload;
     }
@@ -138,50 +105,12 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
 
     try {
       if (l === "python" || l === "py") {
-        const py = await getPyodide();
-        let logs = "";
-        py.setStdout({
-          batched: (msg: string) => {
-            logs += `${msg}\n`;
-            setOutput(logs.trim());
-          },
-        });
-        py.setStderr({
-          batched: (msg: string) => {
-            logs += `[Błąd] ${msg}\n`;
-            setOutput(logs.trim());
-          },
-        });
-
-        const result = await py.runPythonAsync(code);
-        if (result !== undefined && !logs) {
-          setOutput(String(result));
-        } else if (!logs) {
-          setOutput("(Wykonano pomyślnie bez wyników w konsoli)");
-        }
+        await runInSandbox("python", code, setOutput);
       } else if (l === "javascript" || l === "js") {
-        const logs: string[] = [];
-        const customConsole = {
-          log: (...args: unknown[]) => logs.push(args.map((a) => String(a)).join(" ")),
-          error: (...args: unknown[]) => logs.push(`[Błąd] ${args.map((a) => String(a)).join(" ")}`),
-          warn: (...args: unknown[]) => logs.push(`[Ostrzeżenie] ${args.map((a) => String(a)).join(" ")}`),
-        };
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-implied-eval
-          const fn = new Function("console", code);
-          const res = fn(customConsole);
-          if (res !== undefined && logs.length === 0) {
-            logs.push(String(res));
-          }
-          setOutput(logs.join("\n") || "(Wykonano pomyślnie)");
-        } catch (err) {
-          setOutput(err instanceof Error ? `Błąd wykonania: ${err.message}` : "Nieznany błąd JS");
-        }
+        await runInSandbox("javascript", code, setOutput);
       } else {
         setOutput("Wykonanie TypeScript jest wspierane bezpośrednio po kompilacji JS.");
       }
-    } catch (err) {
-      setOutput(err instanceof Error ? `Błąd: ${err.message}` : "Błąd wykonania kodu");
     } finally {
       setRunning(false);
     }

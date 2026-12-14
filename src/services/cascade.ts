@@ -1,13 +1,20 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig, ProviderType, SwitchMode } from "../types";
-import { isAbortError, isQuotaOrUnavailableError, streamFromModel } from "./providers";
+import { classifyProviderError, TEMPORARY_COOLDOWN_MS } from "./errors";
+import { isAbortError, streamFromModel } from "./providers";
 
 export function hasKeyForProvider(provider: ProviderType, keys: ApiKeys): boolean {
   if (provider === "ollama") return keys.ollamaEnabled;
   return keys[provider].trim().length > 4;
 }
 
+/** Chwilowa blokada (retryAt) sama wygasa, pozostałe trzeba odblokować ręcznie. */
+export function isExhausted(model: ModelConfig, now = Date.now()): boolean {
+  if (!model.exhausted) return false;
+  return !(typeof model.retryAt === "number" && now >= model.retryAt);
+}
+
 export function isModelReady(model: ModelConfig, keys: ApiKeys): boolean {
-  return model.enabled && !model.exhausted && hasKeyForProvider(model.provider, keys);
+  return model.enabled && !isExhausted(model) && hasKeyForProvider(model.provider, keys);
 }
 
 export function getNextAvailableModel(list: ModelConfig[], keys: ApiKeys): ModelConfig | null {
@@ -95,6 +102,10 @@ export async function runCascade({
         model.unknownTokenResponses += 1;
       }
 
+      model.exhausted = false;
+      model.exhaustReason = "";
+      delete model.retryAt;
+
       onSuccess({
         model,
         reply: result.reply,
@@ -114,9 +125,12 @@ export async function runCascade({
 
       const message = err instanceof Error ? err.message : "Nieznany błąd";
 
-      if (switchMode === "cascade" && !lastPartial && isQuotaOrUnavailableError(err)) {
+      const failure = classifyProviderError(err);
+      if (switchMode === "cascade" && !lastPartial && failure) {
         model.exhausted = true;
         model.exhaustReason = "Limit / niedostępny";
+        if (failure === "temporary") model.retryAt = Date.now() + TEMPORARY_COOLDOWN_MS;
+        else delete model.retryAt;
         onModelsMutated(workingList);
         const next = getNextAvailableModel(workingList, keys);
         if (next) {

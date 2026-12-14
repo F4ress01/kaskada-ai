@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
-import { KeyRound, Search, X } from "lucide-react";
-import type { ApiKeys, ModelConfig, ModelFamily, SwitchMode } from "../types";
-import { hasKeyForProvider, isModelReady } from "../services/cascade";
+import { ChevronDown, ChevronUp, KeyRound, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import type { ApiKeys, ModelConfig, ModelFamily, ProviderType, SwitchMode } from "../types";
+import type { MonthUsage } from "../utils/usage";
+import { formatUsdPln } from "../utils/cost";
+import { hasKeyForProvider, isExhausted, isModelReady } from "../services/cascade";
 import { ModelCard } from "./ModelCard";
 
 interface CascadePopoverProps {
@@ -16,6 +18,16 @@ interface CascadePopoverProps {
   onClose: () => void;
   onUnlock: (modelId: string) => void;
   onOpenKeys: () => void;
+  onMove: (firstId: string, secondId: string) => void;
+  onFetchModels: () => Promise<AvailableModel[]>;
+  onAddModel: (model: AvailableModel) => void;
+  onRemoveModel: (modelId: string) => void;
+  monthUsage?: MonthUsage;
+}
+
+export interface AvailableModel {
+  provider: ProviderType;
+  id: string;
 }
 
 const FAMILY_FILTERS: Array<"Wszystkie" | ModelFamily> = [
@@ -38,9 +50,23 @@ export function CascadePopover({
   onClose,
   onUnlock,
   onOpenKeys,
+  onMove,
+  onFetchModels,
+  onAddModel,
+  onRemoveModel,
+  monthUsage,
 }: CascadePopoverProps) {
+  const [available, setAvailable] = useState<AvailableModel[] | null>(null);
+  const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState("");
   const [familyFilter, setFamilyFilter] = useState<"Wszystkie" | ModelFamily>("Wszystkie");
   const [query, setQuery] = useState("");
+
+  const priorityOf = (m: ModelConfig): number => {
+    if (isModelReady(m, keys)) return 0;
+    if (m.enabled && hasKeyForProvider(m.provider, keys) && isExhausted(m)) return 1;
+    return 2;
+  };
 
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -56,16 +82,29 @@ export function CascadePopover({
       return true;
     });
 
-    const getPriority = (m: ModelConfig): number => {
-      if (isModelReady(m, keys)) return 0;
-      if (m.enabled && hasKeyForProvider(m.provider, keys) && m.exhausted) return 1;
-      return 2;
-    };
-
-    return [...list].sort((a, b) => getPriority(a) - getPriority(b));
+    return [...list].sort((a, b) => priorityOf(a) - priorityOf(b));
   }, [models, keys, familyFilter, query]);
 
   if (!open) return null;
+
+  const canReorder = !query.trim() && familyFilter === "Wszystkie" && !disabled;
+  const present = new Set(models.map((m) => m.id));
+  const q = query.trim().toLowerCase();
+  const candidates = (available ?? []).filter(
+    (m) => !present.has(m.id) && `${m.provider} ${m.id}`.toLowerCase().includes(q)
+  );
+
+  const handleFetch = async () => {
+    setFetching(true);
+    setFetchError("");
+    try {
+      setAvailable(await onFetchModels());
+    } catch (err) {
+      setFetchError(err instanceof Error ? err.message : "Nie udało się pobrać modeli.");
+    } finally {
+      setFetching(false);
+    }
+  };
 
   return (
     <div className="model-popover" role="dialog" aria-label="Wybór modelu AI">
@@ -134,24 +173,100 @@ export function CascadePopover({
         {filteredModels.length === 0 ? (
           <div className="model-popover-empty">Brak pasujących modeli.</div>
         ) : (
-          filteredModels.map((model) => (
-            <ModelCard
-              key={model.id}
-              model={model}
-              hasKey={hasKeyForProvider(model.provider, keys)}
-              isActive={currentModelId === model.id}
-              onSelect={(id) => {
-                if (!disabled) onSelectModel(id);
-              }}
-              onUnlock={(id) => {
-                if (!disabled) onUnlock(id);
-              }}
-            />
-          ))
+          filteredModels.map((model, index) => {
+            const above = filteredModels[index - 1];
+            const below = filteredModels[index + 1];
+            return (
+              <div key={model.id} className="flex items-center gap-1">
+                <div className="flex-1 min-w-0">
+                  <ModelCard
+                    model={model}
+                    hasKey={hasKeyForProvider(model.provider, keys)}
+                    isActive={currentModelId === model.id}
+                    onSelect={(id) => {
+                      if (!disabled) onSelectModel(id);
+                    }}
+                    onUnlock={(id) => {
+                      if (!disabled) onUnlock(id);
+                    }}
+                  />
+                </div>
+                {canReorder && (
+                  <div className="flex flex-col shrink-0">
+                    <button
+                      type="button"
+                      className="icon-btn-xs"
+                      disabled={!above || priorityOf(above) !== priorityOf(model)}
+                      onClick={() => above && onMove(model.id, above.id)}
+                      aria-label={`Przesuń ${model.name} wyżej w kaskadzie`}
+                      title="Wyżej w kaskadzie"
+                    >
+                      <ChevronUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn-xs"
+                      disabled={!below || priorityOf(below) !== priorityOf(model)}
+                      onClick={() => below && onMove(model.id, below.id)}
+                      aria-label={`Przesuń ${model.name} niżej w kaskadzie`}
+                      title="Niżej w kaskadzie"
+                    >
+                      <ChevronDown size={12} />
+                    </button>
+                  </div>
+                )}
+                {model.custom && !disabled && (
+                  <button
+                    type="button"
+                    className="icon-btn-xs is-danger"
+                    onClick={() => onRemoveModel(model.id)}
+                    aria-label={`Usuń ${model.name} z listy`}
+                    title="Usuń z listy"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
 
+      {(available || fetchError) && (
+        <div className="max-h-32 overflow-y-auto px-3 py-2 border-t border-[var(--border)] text-xs font-mono">
+          {fetchError && <p className="text-red-300">{fetchError}</p>}
+          {available && candidates.length === 0 && <p>Brak nowych modeli dla tego wyszukiwania.</p>}
+          {candidates.slice(0, 50).map((m) => (
+            <button
+              key={`${m.provider}:${m.id}`}
+              type="button"
+              className="w-full flex items-center gap-1.5 py-0.5 text-left hover:text-[var(--text)] text-[var(--text-muted)]"
+              onClick={() => onAddModel(m)}
+            >
+              <Plus size={11} className="shrink-0" />
+              <span className="truncate">
+                {m.provider} · {m.id}
+              </span>
+            </button>
+          ))}
+          {candidates.length > 50 && <p>… i {candidates.length - 50} więcej — zawęź wyszukiwanie.</p>}
+        </div>
+      )}
+
       <div className="model-popover-foot">
+        <button type="button" className="text-link-btn" onClick={() => void handleFetch()} disabled={fetching}>
+          <RefreshCw size={13} className={fetching ? "animate-spin" : ""} />
+          <span>Pobierz modele z API</span>
+        </button>
+        {monthUsage && (
+          <span
+            className="text-[11px] text-[var(--text-muted)]"
+            title={`Szacunek z tej przeglądarki. Odpowiedzi bez cennika: ${monthUsage.unpriced}.`}
+          >
+            Ten miesiąc: {monthUsage.usd > 0 ? formatUsdPln(monthUsage.usd) : "$0.00"}
+            {monthUsage.unpriced > 0 ? " + nieznane" : ""}
+          </span>
+        )}
         <button type="button" className="text-link-btn" onClick={onOpenKeys}>
           <KeyRound size={13} />
           <span>Zarządzaj kluczami API</span>

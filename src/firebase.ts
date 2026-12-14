@@ -5,6 +5,7 @@ import {
   getAuth,
   GithubAuthProvider,
   GoogleAuthProvider,
+  linkWithPopup,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   sendEmailVerification,
@@ -71,6 +72,32 @@ export async function signInWithGooglePopup() {
 
 export async function signInWithGithubPopup() {
   return signInWithPopup(auth, githubProvider);
+}
+
+/**
+ * Token OAuth z zakresem "repo" (commity, gałęzie, PR). Nie przełącza zalogowanego konta:
+ * dołącza GitHub do bieżącego użytkownika albo potwierdza już dołączony.
+ */
+export async function getGithubRepoToken(): Promise<string | null> {
+  const provider = new GithubAuthProvider();
+  provider.addScope("repo");
+  const user = auth.currentUser;
+  try {
+    const result = !user
+      ? await signInWithPopup(auth, provider)
+      : user.providerData.some((p) => p.providerId === "github.com")
+        ? await reauthenticateWithPopup(user, provider)
+        : await linkWithPopup(user, provider);
+    return GithubAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+  } catch (err) {
+    // Konto GitHub należy do innego użytkownika aplikacji — token i tak jest ważny.
+    const code = (err as { code?: string }).code;
+    if (code === "auth/credential-already-in-use") {
+      const token = GithubAuthProvider.credentialFromError(err as never)?.accessToken;
+      if (token) return token;
+    }
+    throw err;
+  }
 }
 
 export async function signInWithEmail(email: string, password: string) {

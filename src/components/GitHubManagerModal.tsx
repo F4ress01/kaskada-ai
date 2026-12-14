@@ -12,7 +12,6 @@ import {
   Lock,
   Globe,
   ArrowLeft,
-  Key,
   Github,
   FileText,
   FileJson,
@@ -32,7 +31,7 @@ import {
   type GitHubRepo,
   type GitHubContentItem,
 } from "../services/githubService";
-import { signInWithGithubPopup, formatFirebaseAuthError, GithubAuthProvider } from "../firebase";
+import { getGithubRepoToken, formatFirebaseAuthError } from "../firebase";
 
 interface GitHubManagerModalProps {
   isOpen: boolean;
@@ -65,7 +64,7 @@ export function GitHubManagerModal({
 
   // Selected Repo & File browser state
   const [selectedRepo, setSelectedRepo] = useState<GitHubRepo | null>(null);
-  const [currentPath, setCurrentPath] = useState<string>("");
+  const [, setCurrentPath] = useState<string>("");
   const [pathStack, setPathStack] = useState<{ name: string; path: string }[]>([]);
   const [contents, setContents] = useState<GitHubContentItem[]>([]);
   const [loadingContents, setLoadingContents] = useState(false);
@@ -112,9 +111,7 @@ export function GitHubManagerModal({
   const handleGithubOAuthLogin = async () => {
     setError(null);
     try {
-      const result = await signInWithGithubPopup();
-      const credential = GithubAuthProvider.credentialFromResult(result);
-      const accessToken = credential?.accessToken;
+      const accessToken = await getGithubRepoToken();
       if (accessToken) {
         handleSaveToken(accessToken);
       } else {
@@ -298,7 +295,7 @@ export function GitHubManagerModal({
                 <div className="flex items-start gap-2.5 text-xs text-[var(--text-muted)]">
                   <Info className="w-4 h-4 text-[var(--text)] shrink-0 mt-0.5" />
                   <p className="leading-relaxed">
-                    <strong>Zakres uprawnień:</strong> Standardowe logowanie GitHub OAuth udostępnia repozytoria zgodnie z uprawnieniami konta. Aby ograniczyć dostęp wyłącznie do wybranych repozytoriów, wklej poniżej Personal Access Token (PAT) wygenerowany dla konkretnych projektów.
+                    <strong>Zakres uprawnień:</strong> Logowanie OAuth daje dostęp <code>repo</code>, czyli odczyt i zapis we <em>wszystkich</em> Twoich repozytoriach. Bezpieczniej jest wkleić poniżej fine-grained Personal Access Token ograniczony do wybranych projektów (Contents i Pull requests: read and write).
                   </p>
                 </div>
               </div>

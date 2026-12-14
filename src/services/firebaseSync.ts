@@ -1,17 +1,24 @@
 import type { User } from "firebase/auth";
 import {
   collection,
+  documentId,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
+  type WriteBatch,
 } from "firebase/firestore";
 import { db, handleFirestoreError, OperationType } from "../firebase";
 import type {
@@ -24,7 +31,41 @@ import type {
   SystemPromptPreset,
   ThreadGroup,
 } from "../types";
-import { emptyApiKeys, hasAnyConfiguredProvider } from "../utils/storage";
+import { clampAttachmentText, emptyApiKeys, hasAnyConfiguredProvider } from "../utils/storage";
+
+const PAGE_SIZE = 500;
+const BATCH_SIZE = 200;
+const CLOUD_TEXT_LIMIT = 16000;
+
+/** Pobiera wszystkie dokumenty właściciela stronami (bez gubienia po limicie). */
+async function fetchAllOwned(uid: string, ...path: string[]) {
+  const [first, ...rest] = path;
+  const ref = collection(db, first, ...rest);
+  const docs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  do {
+    const snap: QuerySnapshot<DocumentData> = await getDocs(
+      query(
+        ref,
+        where("ownerId", "==", uid),
+        orderBy(documentId()),
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(PAGE_SIZE)
+      )
+    );
+    docs.push(...snap.docs);
+    cursor = snap.docs.length === PAGE_SIZE ? snap.docs[snap.docs.length - 1] : null;
+  } while (cursor);
+  return docs;
+}
+
+async function commitInChunks(ops: Array<(batch: WriteBatch) => void>): Promise<void> {
+  for (let i = 0; i < ops.length; i += BATCH_SIZE) {
+    const batch = writeBatch(db);
+    ops.slice(i, i + BATCH_SIZE).forEach((op) => op(batch));
+    await batch.commit();
+  }
+}
 
 export function sanitizeFirestoreId(rawId: string): string {
   const cleaned = rawId.replace(/[^a-zA-Z0-9_\-]/g, "-").slice(0, 128);
@@ -72,7 +113,7 @@ function buildStrictAttachments(msg: ChatMessage): Array<Record<string, unknown>
       size: typeof att.size === "number" && att.size >= 0 ? att.size : 0,
     };
     if (att.kind === "text" && typeof att.textContent === "string") {
-      clean.textContent = clampString(att.textContent, 16000);
+      clean.textContent = clampAttachmentText(att.textContent, CLOUD_TEXT_LIMIT);
     }
     return clean;
   });
@@ -332,12 +373,7 @@ export async function loadUserCloudData(
   const threadsPath = `users/${uid}/threads`;
   const threads: ChatThread[] = [];
   try {
-    const q = query(
-      collection(db, "users", uid, "threads"),
-      where("ownerId", "==", uid),
-      limit(60)
-    );
-    const snap = await getDocs(q);
+    const snap = await fetchAllOwned(uid, "users", uid, "threads");
     snap.forEach((docSnap) => {
       const d = docSnap.data();
       threads.push({
@@ -365,12 +401,7 @@ export async function loadCloudThreadMessages(
   const cleanThreadId = sanitizeFirestoreId(threadId);
   const path = `users/${uid}/threads/${cleanThreadId}/messages`;
   try {
-    const q = query(
-      collection(db, "users", uid, "threads", cleanThreadId, "messages"),
-      where("ownerId", "==", uid),
-      limit(200)
-    );
-    const snap = await getDocs(q);
+    const snap = await fetchAllOwned(uid, "users", uid, "threads", cleanThreadId, "messages");
     const loaded: Array<{ orderIndex: number; msg: ChatMessage }> = [];
     snap.forEach((docSnap) => {
       const d = docSnap.data();
@@ -642,17 +673,9 @@ export async function deleteCloudThread(uid: string, threadId: string): Promise<
   const tid = sanitizeFirestoreId(threadId);
   const path = `users/${uid}/threads/${tid}`;
   try {
-    const msgsSnap = await getDocs(
-      query(
-        collection(db, "users", uid, "threads", tid, "messages"),
-        where("ownerId", "==", uid),
-        limit(250)
-      )
-    );
-    const batch = writeBatch(db);
-    msgsSnap.forEach((m) => batch.delete(m.ref));
-    batch.delete(doc(db, "users", uid, "threads", tid));
-    await batch.commit();
+    const messages = await fetchAllOwned(uid, "users", uid, "threads", tid, "messages");
+    await commitInChunks(messages.map((m) => (batch: WriteBatch) => batch.delete(m.ref)));
+    await deleteDoc(doc(db, "users", uid, "threads", tid));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -668,43 +691,28 @@ export async function syncCloudThreadFull(
 
   const path = `users/${uid}/threads/${tid}/messages`;
   try {
-    const existingSnap = await getDocs(
-      query(
-        collection(db, "users", uid, "threads", tid, "messages"),
-        where("ownerId", "==", uid),
-        limit(250)
-      )
-    );
-    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
-    const desiredIds = new Set(thread.messages.map((m) => sanitizeFirestoreId(m.id)));
-    const idsToDelete = new Set<string>(
-      removedMessageIds.map((id) => sanitizeFirestoreId(id))
-    );
-    for (const eid of existingIds) {
-      if (!desiredIds.has(eid)) {
-        idsToDelete.add(eid);
-      }
-    }
+    const existing = await fetchAllOwned(uid, "users", uid, "threads", tid, "messages");
+    const existingIds = new Set(existing.map((d) => d.id));
+    const keptIds = new Set(thread.messages.map((m) => sanitizeFirestoreId(m.id)));
+    // Kasujemy tylko to, co aplikacja jawnie usunęła — nigdy "wszystko, czego nie ma w pamięci".
+    const ops: Array<(batch: WriteBatch) => void> = removedMessageIds
+      .map((id) => sanitizeFirestoreId(id))
+      .filter((id) => existingIds.has(id) && !keptIds.has(id))
+      .map((id) => (batch) => batch.delete(doc(db, "users", uid, "threads", tid, "messages", id)));
 
-    const writeOpBatch = writeBatch(db);
-    for (const delId of idsToDelete) {
-      writeOpBatch.delete(doc(db, "users", uid, "threads", tid, "messages", delId));
-    }
-
-    for (let i = 0; i < thread.messages.length; i++) {
-      const msg = thread.messages[i];
+    thread.messages.forEach((msg, i) => {
       const mid = sanitizeFirestoreId(msg.id);
       const ref = doc(db, "users", uid, "threads", tid, "messages", mid);
       if (existingIds.has(mid)) {
         const updatePayload = buildMessagePayload(uid, tid, msg, i, false);
         delete updatePayload.ownerId;
         delete updatePayload.threadId;
-        writeOpBatch.update(ref, updatePayload);
+        ops.push((batch) => batch.update(ref, updatePayload));
       } else {
-        writeOpBatch.set(ref, buildMessagePayload(uid, tid, msg, i, true));
+        ops.push((batch) => batch.set(ref, buildMessagePayload(uid, tid, msg, i, true)));
       }
-    }
-    await writeOpBatch.commit();
+    });
+    await commitInChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

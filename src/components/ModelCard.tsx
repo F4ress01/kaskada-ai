@@ -1,5 +1,6 @@
 import { Check, RotateCcw } from "lucide-react";
 import type { ModelConfig } from "../types";
+import { isExhausted } from "../services/cascade";
 
 interface ModelCardProps {
   model: ModelConfig;
@@ -16,14 +17,15 @@ export function ModelCard({
   onSelect,
   onUnlock,
 }: ModelCardProps) {
-  const isSelectable = model.enabled && hasKey && !model.exhausted;
+  const exhausted = isExhausted(model);
+  const isSelectable = model.enabled && hasKey && !exhausted;
 
   let statusText = "Gotowy";
   let statusClass = "status-ready";
   if (!hasKey) {
     statusText = "Brak klucza";
     statusClass = "status-nokey";
-  } else if (model.exhausted) {
+  } else if (exhausted) {
     statusText = "Limit";
     statusClass = "status-exhausted";
   } else if (isActive) {
@@ -76,7 +78,7 @@ export function ModelCard({
 
       <div className="model-row-right">
         <span className={`model-status ${statusClass}`}>{statusText}</span>
-        {model.exhausted && (
+        {exhausted && (
           <button
             type="button"
             className="icon-btn-sm"

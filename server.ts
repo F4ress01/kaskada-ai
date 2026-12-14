@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
+import { readSse } from "./src/services/sse.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -74,6 +75,36 @@ const OPENAI_COMPAT_ENDPOINTS: Record<
   ollama: "http://127.0.0.1:11434/v1/chat/completions",
 };
 
+type IdList = { data?: Array<{ id: string }> };
+const ids = (json: unknown) => ((json as IdList).data ?? []).map((m) => m.id);
+const bearer = (key: string) => ({ Authorization: `Bearer ${key}` });
+
+const MODEL_LISTS = {
+  openai: {
+    url: "https://api.openai.com/v1/models",
+    headers: bearer,
+    pick: (json: unknown) =>
+      ids(json).filter((id) => /^(gpt|o\d)/.test(id) && !/(audio|realtime|tts|transcribe|image|embedding)/.test(id)),
+  },
+  anthropic: {
+    url: "https://api.anthropic.com/v1/models?limit=100",
+    headers: (key: string) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
+    pick: ids,
+  },
+  gemini: {
+    url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+    headers: (key: string) => ({ "x-goog-api-key": key }),
+    pick: (json: unknown) =>
+      ((json as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> }).models ?? [])
+        .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
+        .map((m) => m.name.replace(/^models\//, "")),
+  },
+  groq: { url: "https://api.groq.com/openai/v1/models", headers: bearer, pick: ids },
+  openrouter: { url: "https://openrouter.ai/api/v1/models", headers: bearer, pick: ids },
+  mistral: { url: "https://api.mistral.ai/v1/models", headers: bearer, pick: ids },
+  nvidia: { url: "https://integrate.api.nvidia.com/v1/models", headers: bearer, pick: ids },
+};
+
 const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
 
 function validateAttachments(raw: unknown): ValidatedAttachment[] {
@@ -104,7 +135,7 @@ function validateAttachments(raw: unknown): ValidatedAttachment[] {
       valid.push({
         kind: "text",
         name,
-        textContent: record.textContent.slice(0, 40_000),
+        textContent: record.textContent.slice(0, 200_000),
       });
     }
   }
@@ -212,54 +243,6 @@ function buildOpenAiCompatMessage(msg: ChatHistoryMessage): {
   };
 }
 
-async function readUpstreamSse(
-  response: globalThis.Response,
-  onEvent: (data: Record<string, unknown>, eventName?: string) => void,
-  signal: AbortSignal
-): Promise<void> {
-  if (!response.body) {
-    throw new Error("Brak strumienia odpowiedzi od dostawcy.");
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let currentEvent = "";
-
-  try {
-    while (true) {
-      if (signal.aborted) break;
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line) {
-          currentEvent = "";
-          continue;
-        }
-        if (line.startsWith("event:")) {
-          currentEvent = line.slice(6).trim();
-          continue;
-        }
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === "[DONE]") continue;
-        try {
-          const parsed = JSON.parse(payload) as Record<string, unknown>;
-          onEvent(parsed, currentEvent || undefined);
-        } catch {
-          // Ignore non-JSON SSE keepalive comments
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 function extractHttpStatus(err: unknown): number {
   if (err && typeof err === "object") {
     const record = err as Record<string, unknown>;
@@ -287,79 +270,18 @@ async function createApp() {
     }
 
     try {
-      if (provider === "openai") {
-        const upstream = await fetch("https://api.openai.com/v1/models", {
-          headers: { Authorization: `Bearer ${key}` },
-        });
-        if (!upstream.ok) {
-          return res.status(upstream.status).json({ error: "Nie udało się pobrać modeli z OpenAI (sprawdź klucz)." });
-        }
-        const json = (await upstream.json()) as { data?: Array<{ id: string }> };
-        const list = (json.data ?? [])
-          .map((m) => m.id)
-          .filter((id) => id.includes("gpt") || id.includes("o1") || id.includes("o3") || id.includes("o4"))
-          .sort();
-        return res.json({ models: list.length > 0 ? list : (json.data ?? []).map((m) => m.id).slice(0, 40) });
+      const source = MODEL_LISTS[provider as keyof typeof MODEL_LISTS];
+      if (!source) return res.json({ models: [] });
+      const upstream = await fetch(source.url, {
+        headers: source.headers(key),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!upstream.ok) {
+        return res
+          .status(upstream.status)
+          .json({ error: `Nie udało się pobrać modeli od ${provider} (sprawdź klucz).` });
       }
-
-      if (provider === "anthropic") {
-        // Anthropic doesn't have a public models list endpoint, return standard recommended set
-        return res.json({
-          models: [
-            "claude-3-7-sonnet-latest",
-            "claude-3-5-sonnet-latest",
-            "claude-3-5-haiku-latest",
-            "claude-3-opus-latest",
-          ],
-        });
-      }
-
-      if (provider === "openrouter") {
-        const upstream = await fetch("https://openrouter.ai/api/v1/models", {
-          headers: { Authorization: `Bearer ${key}` },
-        });
-        if (!upstream.ok) {
-          return res.status(upstream.status).json({ error: "Nie udało się pobrać modeli z OpenRouter." });
-        }
-        const json = (await upstream.json()) as { data?: Array<{ id: string; name?: string }> };
-        const list = (json.data ?? []).map((m) => m.id).slice(0, 80);
-        return res.json({ models: list });
-      }
-
-      if (provider === "groq") {
-        const upstream = await fetch("https://api.groq.com/openai/v1/models", {
-          headers: { Authorization: `Bearer ${key}` },
-        });
-        if (!upstream.ok) {
-          return res.status(upstream.status).json({ error: "Nie udało się pobrać modeli z Groq." });
-        }
-        const json = (await upstream.json()) as { data?: Array<{ id: string }> };
-        const list = (json.data ?? []).map((m) => m.id);
-        return res.json({ models: list });
-      }
-
-      if (provider === "nvidia") {
-        return res.json({
-          models: [
-            "deepseek-ai/deepseek-v4.1-flash",
-            "meta/llama-3.3-70b-instruct",
-            "mistralai/mixtral-8x22b-instruct-v0.1",
-          ],
-        });
-      }
-
-      if (provider === "mistral") {
-        return res.json({
-          models: ["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
-        });
-      }
-
-      if (provider === "gemini") {
-        return res.json({
-          models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.5-flash-lite"],
-        });
-      }
-
+      return res.json({ models: source.pick(await upstream.json()).sort() });
       return res.json({ models: [] });
     } catch {
       return res.status(500).json({ error: "Błąd podczas łączenia z API dostawcy." });
@@ -487,6 +409,7 @@ async function createApp() {
         let totalTokens: number | null = null;
         let emittedChars = 0;
         let blockReason: string | undefined;
+        let truncated = false;
 
         for await (const chunk of stream) {
           if (abortController.signal.aborted) break;
@@ -495,6 +418,7 @@ async function createApp() {
             emittedChars += text.length;
             sendSseEvent(res, { type: "delta", text });
           }
+          if (String(chunk.candidates?.[0]?.finishReason) === "MAX_TOKENS") truncated = true;
           if (chunk.promptFeedback?.blockReason) {
             blockReason = String(chunk.promptFeedback.blockReason);
           }
@@ -523,6 +447,7 @@ async function createApp() {
           tokens: totalTokens,
           inputTokens,
           outputTokens,
+          truncated,
         });
         res.write("data: [DONE]\n\n");
         return res.end();
@@ -532,7 +457,7 @@ async function createApp() {
         const messages = normalizeAnthropicMessages(history);
         const payload: Record<string, unknown> = {
           model: modelId,
-          max_tokens: 4096,
+          max_tokens: 16_000,
           messages,
           stream: true,
         };
@@ -566,8 +491,10 @@ async function createApp() {
 
         let inputTokens: number | null = null;
         let outputTokens: number | null = null;
+        let truncated = false;
+        let finished = false;
 
-        await readUpstreamSse(
+        await readSse(
           upstream,
           (event, eventName) => {
             if (eventName === "error" || event.type === "error") {
@@ -586,7 +513,10 @@ async function createApp() {
                 sendSseEvent(res, { type: "delta", text: delta.text });
               }
             }
+            if (event.type === "message_stop") finished = true;
             if (event.type === "message_delta") {
+              const stop = (event.delta as { stop_reason?: string } | undefined)?.stop_reason;
+              if (stop === "max_tokens") truncated = true;
               const usage = event.usage as { output_tokens?: number } | undefined;
               if (typeof usage?.output_tokens === "number") {
                 outputTokens = usage.output_tokens;
@@ -595,6 +525,11 @@ async function createApp() {
           },
           abortController.signal
         );
+
+        if (!finished) {
+          sendSseEvent(res, { type: "error", status: 502, message: "Strumień Anthropic urwał się przed końcem." });
+          return res.end();
+        }
 
         const totalTokens =
           inputTokens !== null && outputTokens !== null
@@ -606,6 +541,7 @@ async function createApp() {
           tokens: totalTokens,
           inputTokens,
           outputTokens,
+          truncated,
         });
         res.write("data: [DONE]\n\n");
         return res.end();
@@ -667,8 +603,10 @@ async function createApp() {
       let inputTokens: number | null = null;
       let outputTokens: number | null = null;
       let totalTokens: number | null = null;
+      let truncated = false;
+      let finished = false;
 
-      await readUpstreamSse(
+      await readSse(
         upstream,
         (event) => {
           const errObj = event.error as { message?: string; code?: number } | undefined;
@@ -680,8 +618,10 @@ async function createApp() {
             throw err;
           }
           const choices = event.choices as
-            | Array<{ delta?: { content?: string } }>
+            | Array<{ delta?: { content?: string }; finish_reason?: string | null }>
             | undefined;
+          if (choices?.[0]?.finish_reason) finished = true;
+          if (choices?.[0]?.finish_reason === "length") truncated = true;
           const delta = choices?.[0]?.delta?.content ?? "";
           if (delta) {
             sendSseEvent(res, { type: "delta", text: delta });
@@ -715,11 +655,16 @@ async function createApp() {
         abortController.signal
       );
 
+      if (!finished) {
+        sendSseEvent(res, { type: "error", status: 502, message: "Strumień dostawcy urwał się przed końcem." });
+        return res.end();
+      }
       sendSseEvent(res, {
         type: "done",
         tokens: totalTokens,
         inputTokens,
         outputTokens,
+        truncated,
       });
       res.write("data: [DONE]\n\n");
       return res.end();

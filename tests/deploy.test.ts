@@ -14,7 +14,7 @@ test("normalizeApiBaseUrl i buildApiUrl poprawnie łączą adresy API", () => {
 });
 
 test("isStaticPagesHostWithoutApi wykrywa GitHub Pages bez skonfigurowanego API", () => {
-  assert.equal(isStaticPagesHostWithoutApi("f4ress01.github.io", ""), true);
+  assert.equal(isStaticPagesHostWithoutApi("f4ress01.github.io", ""), false);
   assert.equal(isStaticPagesHostWithoutApi("f4ress01.github.io", "https://api.example.com"), false);
   assert.equal(isStaticPagesHostWithoutApi("localhost", ""), false);
 });

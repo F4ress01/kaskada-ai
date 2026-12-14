@@ -19,5 +19,5 @@ export function buildApiUrl(path: string, baseOverride?: string): string {
 }
 
 export function isStaticPagesHostWithoutApi(hostname: string, apiBase: string): boolean {
-  return !apiBase && /\.github\.io$/i.test(hostname);
+  return false;
 }

@@ -1,4 +1,5 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
+import { GoogleGenAI } from "@google/genai";
 import { buildApiUrl, getConfiguredApiBaseUrl, isStaticPagesHostWithoutApi } from "./apiBase";
 import { classifyProviderError, ProviderApiError } from "./errors";
 import { readSse } from "./sse";
@@ -6,7 +7,172 @@ import { readSse } from "./sse";
 export { ProviderApiError };
 
 const MISSING_PAGES_API_MESSAGE =
-  "Aplikacja działa na GitHub Pages bez skonfigurowanego adresu backendu API (VITE_API_BASE_URL). Uruchom serwer proxy (server.ts) na zewnętrznym hostingu i ustaw zmienną repozytorium VITE_API_BASE_URL w GitHub Actions.";
+  "Aplikacja działa bez skonfigurowanego serwera backendu API (lub HTTP 405). Podaj klucz BYOK i użyj trybu bezpośredniego lub uruchom serwer proxy (server.ts).";
+
+async function streamDirectFromClient({
+  model,
+  history,
+  systemPrompt,
+  apiKey,
+  signal,
+  onChunk,
+}: {
+  model: ModelConfig;
+  history: ApiHistoryItem[];
+  systemPrompt: string;
+  apiKey: string;
+  signal?: AbortSignal;
+  onChunk: (partialReply: string) => void;
+}): Promise<StreamResult> {
+  const provider = model.provider;
+  if (provider === "anthropic") {
+    throw new ProviderApiError(
+      "Model Anthropic wymaga uruchomionego serwera proxy (tsx server.ts), ponieważ Anthropic blokuje zapytania z przeglądarki (CORS)."
+    );
+  }
+
+  if (provider === "gemini") {
+    const ai = new GoogleGenAI({ apiKey });
+    const contents = history.map((msg) => {
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+      for (const att of (msg.attachments || [])) {
+        if (att.kind === "image" && att.dataUrl) {
+          const match = att.dataUrl.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+          if (match) {
+            parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+          }
+        }
+      }
+      parts.push({ text: msg.content || "(Załączono obraz)" });
+      return {
+        role: msg.role === "assistant" ? "model" : "user",
+        parts,
+      };
+    });
+
+    const config: { systemInstruction?: string; abortSignal?: AbortSignal } = {};
+    if (systemPrompt) config.systemInstruction = systemPrompt;
+    if (signal) config.abortSignal = signal;
+
+    const stream = await ai.models.generateContentStream({
+      model: model.id,
+      contents,
+      config,
+    });
+
+    let inputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    let totalTokens: number | null = null;
+    let truncated = false;
+    const typer = createSmoothTextStreamer(onChunk, signal);
+
+    try {
+      for await (const chunk of stream) {
+        if (signal?.aborted) break;
+        const text = chunk.text ?? "";
+        if (text) typer.push(text);
+        if (String(chunk.candidates?.[0]?.finishReason) === "MAX_TOKENS") truncated = true;
+        if (chunk.usageMetadata) {
+          if (typeof chunk.usageMetadata.promptTokenCount === "number") inputTokens = chunk.usageMetadata.promptTokenCount;
+          if (typeof chunk.usageMetadata.candidatesTokenCount === "number") outputTokens = chunk.usageMetadata.candidatesTokenCount;
+          if (typeof chunk.usageMetadata.totalTokenCount === "number") totalTokens = chunk.usageMetadata.totalTokenCount;
+        }
+      }
+    } catch (err) {
+      typer.abortCleanup();
+      throw err;
+    }
+
+    const reply = await typer.finish();
+    return { reply: reply || "(Brak treści)", tokens: totalTokens, inputTokens, outputTokens, ms: 0 };
+  }
+
+  const OPENAI_ENDPOINTS: Record<string, string> = {
+    openai: "https://api.openai.com/v1/chat/completions",
+    groq: "https://api.groq.com/openai/v1/chat/completions",
+    openrouter: "https://openrouter.ai/api/v1/chat/completions",
+    nvidia: "https://integrate.api.nvidia.com/v1/chat/completions",
+    mistral: "https://api.mistral.ai/v1/chat/completions",
+  };
+
+  const endpoint = OPENAI_ENDPOINTS[provider];
+  if (!endpoint) {
+    throw new ProviderApiError(`Nieobsługiwany dostawca: ${provider}`);
+  }
+
+  const messages = [
+    ...(systemPrompt.trim() ? [{ role: "system", content: systemPrompt.trim() }] : []),
+    ...history.map((m) => ({ role: m.role, content: m.content })),
+  ];
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (provider === "openrouter" && typeof window !== "undefined") {
+    headers["HTTP-Referer"] = window.location.origin;
+    headers["X-Title"] = "Kaskada AI";
+  }
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: model.id,
+      messages,
+      stream: true,
+      ...(provider === "openai" || provider === "groq" || provider === "openrouter"
+        ? { stream_options: { include_usage: true } }
+        : {}),
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errJson = await safeParseJson<{ error?: { message?: string }; message?: string }>(res);
+    throw new ProviderApiError(
+      errJson?.error?.message || errJson?.message || `Bezpośrednie zapytanie HTTP ${res.status}`,
+      res.status
+    );
+  }
+
+  let inputTokens: number | null = null;
+  let outputTokens: number | null = null;
+  let totalTokens: number | null = null;
+  let truncated = false;
+  const typer = createSmoothTextStreamer(onChunk, signal);
+
+  try {
+    await readSse(
+      res,
+      (event) => {
+        const errObj = event.error as { message?: string } | undefined;
+        if (errObj) throw new ProviderApiError(errObj.message || "Błąd dostawcy", 500);
+        const choices = event.choices as
+          | Array<{ delta?: { content?: string }; finish_reason?: string | null }>
+          | undefined;
+        if (choices?.[0]?.finish_reason === "length") truncated = true;
+        const delta = choices?.[0]?.delta?.content ?? "";
+        if (delta) typer.push(delta);
+        const usage =
+          (event.usage as { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined) ||
+          (event.x_groq as { usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } } | undefined)?.usage;
+        if (usage) {
+          if (typeof usage.prompt_tokens === "number") inputTokens = usage.prompt_tokens;
+          if (typeof usage.completion_tokens === "number") outputTokens = usage.completion_tokens;
+          if (typeof usage.total_tokens === "number") totalTokens = usage.total_tokens;
+        }
+      },
+      signal
+    );
+  } catch (err) {
+    typer.abortCleanup();
+    throw err;
+  }
+
+  const reply = await typer.finish();
+  return { reply: reply || "(Brak treści)", tokens: totalTokens, inputTokens, outputTokens, ms: 0 };
+}
 
 function isMissingPagesBackendResponse(res: Response, expectedContentType: string): boolean {
   if (typeof window === "undefined") return false;
@@ -296,22 +462,52 @@ export async function streamFromModel({
 
   const providerKey = model.provider === "ollama" ? "" : keys[model.provider];
 
-  const res = await fetch(buildApiUrl("/api/chat/stream"), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(providerKey ? { "x-provider-key": providerKey } : {}),
-    },
-    body: JSON.stringify({
-      provider: model.provider,
-      modelId: model.id,
-      history,
-      systemPrompt,
-    }),
-    signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl("/api/chat/stream"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(providerKey ? { "x-provider-key": providerKey } : {}),
+      },
+      body: JSON.stringify({
+        provider: model.provider,
+        modelId: model.id,
+        history,
+        systemPrompt,
+      }),
+      signal,
+    });
+  } catch {
+    if (model.provider === "ollama" || providerKey) {
+      return await streamDirectFromClient({
+        model,
+        history,
+        systemPrompt,
+        apiKey: providerKey,
+        signal,
+        onChunk,
+      });
+    }
+    throw new ProviderApiError("Błąd połączenia z serwerem proxy API.");
+  }
 
-  if (!res.ok) {
+  const contentType = res.headers.get("content-type") || "";
+  if (!res.ok || !contentType.includes("text/event-stream")) {
+    if (model.provider === "ollama" || providerKey) {
+      try {
+        return await streamDirectFromClient({
+          model,
+          history,
+          systemPrompt,
+          apiKey: providerKey,
+          signal,
+          onChunk,
+        });
+      } catch (directErr) {
+        if (directErr instanceof ProviderApiError) throw directErr;
+      }
+    }
     if (isMissingPagesBackendResponse(res, "text/event-stream")) {
       throw new ProviderApiError(MISSING_PAGES_API_MESSAGE, res.status);
     }
@@ -319,19 +515,6 @@ export async function streamFromModel({
     throw new ProviderApiError(
       errJson?.error || `Błąd serwera (HTTP ${res.status})`,
       res.status
-    );
-  }
-
-  const contentType = res.headers.get("content-type") || "";
-  if (!contentType.includes("text/event-stream")) {
-    if (
-      typeof window !== "undefined" &&
-      isStaticPagesHostWithoutApi(window.location.hostname, getConfiguredApiBaseUrl())
-    ) {
-      throw new ProviderApiError(MISSING_PAGES_API_MESSAGE);
-    }
-    throw new ProviderApiError(
-      "Serwer proxy czatu nie odpowiedział strumieniem SSE. Odśwież stronę lub sprawdź połączenie."
     );
   }
 

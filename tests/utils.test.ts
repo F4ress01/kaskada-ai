@@ -92,3 +92,30 @@ test("kopia zapasowa domyślnie pomija klucze i token, a import odrzuca obce pli
   assert.throws(() => parseBackup("{\"a\":1}"), /kopii zapasowej/);
   assert.throws(() => parseBackup("nie json"), /JSON/);
 });
+
+import { calculateMessageCostUsd } from "../src/utils/cost";
+import { DEFAULT_MODELS } from "../src/data/models";
+import { buildOpenAiMessages, IMAGE_SKIPPED_NOTE } from "../src/services/directProviders";
+
+test("koszt Claude Haiku 5.5 uwzględnia wyższą stawkę dla promptu powyżej 100 tys. tokenów", () => {
+  const haiku = DEFAULT_MODELS.find((m) => m.id === "claude-haiku-5-5")!;
+  const meta = (inputTokens: number) => ({ modelName: "h", provider: "anthropic" as const, tokens: null, inputTokens, outputTokens: 1_000_000, ms: 0 });
+  assert.equal(calculateMessageCostUsd(meta(1_000_000 / 10), haiku)!.toFixed(4), (0.01 + 0.5).toFixed(4));
+  assert.equal(calculateMessageCostUsd(meta(100_001), haiku)!.toFixed(4), ((100_001 / 1e6) * 0.5 + 2.5).toFixed(4));
+});
+
+test("każdy płatny model domyślny ma cennik, a modele tekstowe są oznaczone", () => {
+  for (const m of DEFAULT_MODELS.filter((m) => ["openai", "anthropic", "gemini"].includes(m.provider))) {
+    assert.equal(typeof m.inputPer1MUsd, "number", m.id);
+    assert.equal(typeof m.outputPer1MUsd, "number", m.id);
+  }
+  assert.equal(DEFAULT_MODELS.find((m) => m.id === "openai/gpt-oss-120b")?.vision, false);
+});
+
+test("model bez wizji dostaje adnotację zamiast obrazu", () => {
+  const history = [{ role: "user" as const, content: "co to?", attachments: [{ id: "i", kind: "image" as const, name: "a.png", mimeType: "image/png", size: 1, dataUrl: "data:image/png;base64,AAAA" }] }];
+  assert.match(JSON.stringify(buildOpenAiMessages(history, "", true)), /image_url/);
+  const text = JSON.stringify(buildOpenAiMessages(history, "", false));
+  assert.doesNotMatch(text, /image_url/);
+  assert.ok(text.includes(IMAGE_SKIPPED_NOTE.slice(0, 20)));
+});

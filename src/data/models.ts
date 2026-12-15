@@ -29,8 +29,8 @@ export const DEFAULT_MODELS: ModelConfig[] = [
     exhausted: false,
     exhaustReason: "",
     enabled: true,
-    inputPer1MUsd: null,
-    outputPer1MUsd: null,
+    inputPer1MUsd: 0.1,
+    outputPer1MUsd: 0.5,
   },
 
   // Anthropic (Claude)
@@ -73,8 +73,11 @@ export const DEFAULT_MODELS: ModelConfig[] = [
     exhausted: false,
     exhaustReason: "",
     enabled: true,
-    inputPer1MUsd: null,
-    outputPer1MUsd: null,
+    inputPer1MUsd: 0.1,
+    outputPer1MUsd: 0.5,
+    longPromptTokens: 100_000,
+    longInputPer1MUsd: 0.5,
+    longOutputPer1MUsd: 2.5,
   },
 
   // Google Gemini
@@ -89,8 +92,8 @@ export const DEFAULT_MODELS: ModelConfig[] = [
     exhausted: false,
     exhaustReason: "",
     enabled: true,
-    inputPer1MUsd: null,
-    outputPer1MUsd: null,
+    inputPer1MUsd: 1.5,
+    outputPer1MUsd: 7.5,
   },
   {
     id: "gemini-4-neon",
@@ -103,12 +106,12 @@ export const DEFAULT_MODELS: ModelConfig[] = [
     exhausted: false,
     exhaustReason: "",
     enabled: true,
-    inputPer1MUsd: null,
-    outputPer1MUsd: null,
+    inputPer1MUsd: 3.0,
+    outputPer1MUsd: 15.0,
   },
   {
-    id: "gemini-3.5-flash-lite",
-    name: "Gemini 3.5 Flash-Lite",
+    id: "gemini-3.1-flash-lite",
+    name: "Gemini 3.1 Flash-Lite",
     provider: "gemini",
     family: "Gemini",
     note: "Lekki, oszczędny wariant Gemini",
@@ -117,13 +120,29 @@ export const DEFAULT_MODELS: ModelConfig[] = [
     exhausted: false,
     exhaustReason: "",
     enabled: true,
-    inputPer1MUsd: null,
-    outputPer1MUsd: null,
+    inputPer1MUsd: 0.25,
+    outputPer1MUsd: 1.5,
+  },
+
+  {
+    id: "gemini-3.5-flash",
+    name: "Gemini 3.5 Flash",
+    provider: "gemini",
+    family: "Gemini",
+    note: "Szybki model Gemini do codziennych zadań",
+    usedTokens: 0,
+    unknownTokenResponses: 0,
+    exhausted: false,
+    exhaustReason: "",
+    enabled: true,
+    inputPer1MUsd: 1.5,
+    outputPer1MUsd: 9.0,
   },
 
   // Pozostali dostawcy (Groq, NVIDIA, Mistral, OpenRouter, Ollama)
   {
     id: "deepseek-ai/deepseek-v4.1-flash",
+    vision: false,
     name: "DeepSeek V4.1 Flash",
     provider: "nvidia",
     family: "Inne",
@@ -167,6 +186,7 @@ export const DEFAULT_MODELS: ModelConfig[] = [
   },
   {
     id: "openai/gpt-oss-120b",
+    vision: false,
     name: "GPT-OSS 120B",
     provider: "groq",
     family: "Inne",
@@ -181,6 +201,7 @@ export const DEFAULT_MODELS: ModelConfig[] = [
   },
   {
     id: "qwen/qwen3.8-27b",
+    vision: false,
     name: "Qwen 3.8 27B",
     provider: "groq",
     family: "Inne",
@@ -239,6 +260,7 @@ export const DEFAULT_MODELS: ModelConfig[] = [
   },
   {
     id: "qwen3",
+    vision: false,
     name: "Ollama (qwen3)",
     provider: "ollama",
     family: "Inne",

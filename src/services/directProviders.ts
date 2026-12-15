@@ -69,22 +69,27 @@ export function textWithFiles(item: ApiHistoryItem): string {
   return base ? `${base}\n\n${blocks.join("\n\n")}` : blocks.join("\n\n");
 }
 
-function prepare(history: ApiHistoryItem[]): PreparedMessage[] {
+export const IMAGE_SKIPPED_NOTE = "[Użytkownik załączył obraz, ale ten model nie obsługuje obrazów — pominięto go.]";
+
+function prepare(history: ApiHistoryItem[], acceptsImages = true): PreparedMessage[] {
   return history
-    .map((m) => ({
-      role: m.role,
-      text: textWithFiles(m).trim(),
-      images: m.role === "user" ? imagesOf(m.attachments) : [],
-    }))
+    .map((m) => {
+      const images = m.role === "user" ? imagesOf(m.attachments) : [];
+      const text = textWithFiles(m).trim();
+      if (!acceptsImages && images.length > 0) {
+        return { role: m.role, text: text ? `${text}\n\n${IMAGE_SKIPPED_NOTE}` : IMAGE_SKIPPED_NOTE, images: [] };
+      }
+      return { role: m.role, text, images };
+    })
     .filter((m) => m.text.length > 0 || m.images.length > 0);
 }
 
 const IMAGE_ONLY_TEXT = "(Załączono obraz)";
 
-export function buildOpenAiMessages(history: ApiHistoryItem[], systemPrompt: string) {
+export function buildOpenAiMessages(history: ApiHistoryItem[], systemPrompt: string, acceptsImages = true) {
   const messages: Array<Record<string, unknown>> = [];
   if (systemPrompt.trim()) messages.push({ role: "system", content: systemPrompt.trim() });
-  for (const m of prepare(history)) {
+  for (const m of prepare(history, acceptsImages)) {
     if (m.images.length === 0) {
       messages.push({ role: m.role, content: m.text });
     } else {
@@ -185,6 +190,8 @@ export interface DirectStreamParams {
   systemPrompt: string;
   apiKey: string;
   signal?: AbortSignal;
+  /** false = model tekstowy, obrazy są pomijane z adnotacją dla modelu. */
+  acceptsImages?: boolean;
   onDelta: (text: string) => void;
 }
 
@@ -212,7 +219,7 @@ async function streamOpenAiCompat(p: DirectStreamParams): Promise<DirectStreamRe
   }
   const body: Record<string, unknown> = {
     model: p.modelId,
-    messages: buildOpenAiMessages(p.history, p.systemPrompt),
+    messages: buildOpenAiMessages(p.history, p.systemPrompt, p.acceptsImages !== false),
     stream: true,
   };
   if (["openai", "groq", "openrouter"].includes(p.provider)) {

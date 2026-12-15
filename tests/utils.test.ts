@@ -119,3 +119,15 @@ test("model bez wizji dostaje adnotację zamiast obrazu", () => {
   assert.doesNotMatch(text, /image_url/);
   assert.ok(text.includes(IMAGE_SKIPPED_NOTE.slice(0, 20)));
 });
+
+import { applyUiVersion, readUiVersion } from "../src/utils/uiVersion";
+
+test("wygląd: domyślnie nowy, klasyczny tylko po jawnym wyborze, błąd storage nie psuje startu", () => {
+  assert.equal(readUiVersion(null), "v2");
+  assert.equal(readUiVersion({ getItem: () => null }), "v2");
+  assert.equal(readUiVersion({ getItem: () => "classic" }), "classic");
+  assert.equal(readUiVersion({ getItem: () => { throw new Error("blocked"); } }), "v2");
+  const root = { dataset: {} } as unknown as HTMLElement;
+  applyUiVersion("classic", root);
+  assert.equal(root.dataset.ui, "classic");
+});

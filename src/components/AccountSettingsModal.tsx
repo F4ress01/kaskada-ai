@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { saveUiVersion, type UiVersion } from "../utils/uiVersion";
 import { createBackup, downloadBackup, parseBackup, restoreBackup } from "../utils/backup";
 import type { User } from "firebase/auth";
 import {
@@ -243,6 +244,13 @@ export function AccountSettingsModal({
   onOpenGithubManager,
 }: AccountSettingsModalProps) {
   const [section, setSection] = useState<AccountSettingsSection>(initialSection);
+  const [uiVersion, setUiVersion] = useState<UiVersion>(
+    () => (document.documentElement.dataset.ui === "classic" ? "classic" : "v2")
+  );
+  const chooseUi = (v: UiVersion) => {
+    saveUiVersion(v);
+    setUiVersion(v);
+  };
   const [backupSecrets, setBackupSecrets] = useState(false);
   const [backupNotice, setBackupNotice] = useState("");
 
@@ -987,6 +995,25 @@ export function AccountSettingsModal({
                   >
                     <Sun size={12} />
                     <span>Jasny</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section">
+              <div className="settings-row-between">
+                <div>
+                  <strong>Wygląd interfejsu</strong>
+                  <div className="settings-row-sub">
+                    Nowy wygląd jest domyślny. Jeśli coś Ci w nim nie pasuje, wróć do klasycznego — działa od razu.
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="button" className={`btn btn-sm ${uiVersion === "v2" ? "btn-primary" : ""}`} aria-pressed={uiVersion === "v2"} onClick={() => chooseUi("v2")}>
+                    <span>Nowy</span>
+                  </button>
+                  <button type="button" className={`btn btn-sm ${uiVersion === "classic" ? "btn-primary" : ""}`} aria-pressed={uiVersion === "classic"} onClick={() => chooseUi("classic")}>
+                    <span>Klasyczny</span>
                   </button>
                 </div>
               </div>

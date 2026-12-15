@@ -785,6 +785,14 @@ a:focus-visible {
   padding-left: 22px;
 }
 
+.md-list {
+  list-style: disc;
+}
+
+.md-list-ordered {
+  list-style: decimal;
+}
+
 .md-list li {
   margin-bottom: 5px;
 }

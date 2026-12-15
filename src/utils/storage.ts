@@ -129,7 +129,7 @@ export function clampAttachmentText(text: string, maxLen: number): string {
 }
 
 const DATA_OWNER_STORAGE = "cascade_data_owner_v1";
-const KEEP_ON_CLEAR = new Set(["cascade_theme_v1"]);
+const KEEP_ON_CLEAR = new Set(["cascade_theme_v1", "kaskada_ui_v1"]);
 
 /** Usuwa z przeglądarki wszystko, co należy do użytkownika (klucze, token, czaty). */
 export function clearUserData(): void {

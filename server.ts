@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
 import { isOriginAllowed, parseAllowedOrigins } from "./src/services/cors.ts";
+import { MODEL_LISTS } from "./src/services/modelLists.ts";
 import { readSse } from "./src/services/sse.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -74,36 +75,6 @@ const OPENAI_COMPAT_ENDPOINTS: Record<
   nvidia: "https://integrate.api.nvidia.com/v1/chat/completions",
   mistral: "https://api.mistral.ai/v1/chat/completions",
   ollama: "http://127.0.0.1:11434/v1/chat/completions",
-};
-
-type IdList = { data?: Array<{ id: string }> };
-const ids = (json: unknown) => ((json as IdList).data ?? []).map((m) => m.id);
-const bearer = (key: string) => ({ Authorization: `Bearer ${key}` });
-
-const MODEL_LISTS = {
-  openai: {
-    url: "https://api.openai.com/v1/models",
-    headers: bearer,
-    pick: (json: unknown) =>
-      ids(json).filter((id) => /^(gpt|o\d)/.test(id) && !/(audio|realtime|tts|transcribe|image|embedding)/.test(id)),
-  },
-  anthropic: {
-    url: "https://api.anthropic.com/v1/models?limit=100",
-    headers: (key: string) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
-    pick: ids,
-  },
-  gemini: {
-    url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
-    headers: (key: string) => ({ "x-goog-api-key": key }),
-    pick: (json: unknown) =>
-      ((json as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> }).models ?? [])
-        .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-        .map((m) => m.name.replace(/^models\//, "")),
-  },
-  groq: { url: "https://api.groq.com/openai/v1/models", headers: bearer, pick: ids },
-  openrouter: { url: "https://openrouter.ai/api/v1/models", headers: bearer, pick: ids },
-  mistral: { url: "https://api.mistral.ai/v1/models", headers: bearer, pick: ids },
-  nvidia: { url: "https://integrate.api.nvidia.com/v1/models", headers: bearer, pick: ids },
 };
 
 const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
@@ -287,7 +258,7 @@ async function createApp() {
     }
 
     try {
-      const source = MODEL_LISTS[provider as keyof typeof MODEL_LISTS];
+      const source = MODEL_LISTS[provider];
       if (!source) return res.json({ models: [] });
       const upstream = await fetch(source.url, {
         headers: source.headers(key),

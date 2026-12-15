@@ -10,7 +10,7 @@ bun install
 bun run dev        # http://localhost:3000
 ```
 
-Produkcyjnie: `bun run build`, a potem `NODE_ENV=production bun server.ts`. Port ustawia zmienna `PORT`.
+Produkcyjnie wystarczy statyczny hosting katalogu `dist` po `bun run build`. Serwer `server.ts` (`NODE_ENV=production bun server.ts`, port z `PORT`) jest opcjonalny.
 
 Klucze API dodaje się w aplikacji (Ustawienia konta → klucze).
 
@@ -24,18 +24,12 @@ Klucze API dodaje się w aplikacji (Ustawienia konta → klucze).
 
 ## Publikacja na GitHub Pages
 
-Sam GitHub Pages serwuje tylko statyczny frontend, a aplikacja potrzebuje backendu `server.ts` do strumieniowania zapytań AI (`/api/chat/stream`, `/api/models/fetch`). Dlatego wdrożenie składa się z trzech kroków:
+Aplikacja nie wymaga własnego backendu: przeglądarka łączy się wprost z dostawcami (OpenAI, Anthropic, Gemini, Groq, OpenRouter, Mistral) i z lokalną Ollamą. Wystarczy statyczny hosting.
 
-1. **Zewnętrzny backend (`server.ts`)**:
-   - Wdróż repozytorium na hostingu Node.js (np. Render, Railway, Fly.io lub Cloud Run) komendą startową `NODE_ENV=production node server.ts` (lub `bun server.ts`).
-   - Opcjonalnie ustaw zmienną środowiskową `CORS_ORIGIN` (np. `https://twoj-login.github.io`); domyślnie serwer akceptuje `https://*.github.io`, `localhost` oraz `APP_URL`.
-2. **GitHub Pages (`.github/workflows/pages.yml`)**:
-   - W repozytorium wejdź w **Settings → Pages → Source** i wybierz **GitHub Actions**.
-   - W **Settings → Secrets and variables → Actions → Variables** dodaj zmienną `VITE_API_BASE_URL` z adresem URL zewnętrznego backendu (bez ukośnika na końcu, np. `https://twoje-api.onrender.com`).
-   - Po zmianie nazwy repozytorium workflow sam ustawi właściwy `VITE_BASE_PATH` na podstawie nowej nazwy repozytorium i przebuduje stronę po pushu na `main`/`master` (lub ręcznie przez *Run workflow*).
-3. **Firebase Console**:
-   - W **Authentication → Settings → Authorized domains** dodaj domenę `twoj-login.github.io`.
-   - Upewnij się, że używane metody logowania (Google, GitHub, e-mail) są włączone oraz że wdrożono reguły `firestore.rules`.
+1. **GitHub Pages (`.github/workflows/pages.yml`)**: w **Settings → Pages → Source** wybierz **GitHub Actions**. Workflow sam ustawia `VITE_BASE_PATH` według nazwy repozytorium i buduje stronę po pushu na `main`/`master`.
+2. **Firebase Console**: w **Authentication → Settings → Authorized domains** dodaj `twoj-login.github.io`, włącz metody logowania i wdróż `firestore.rules`.
+3. **Ollama**: uruchom ją z `OLLAMA_ORIGINS="*"`. Chrome i Firefox pozwalają stronie https łączyć się z `localhost`, Safari nie.
+4. **NVIDIA**: jej API blokuje zapytania z przeglądarki (CORS). Aby go używać, uruchom `server.ts` na dowolnym hostingu Node.js i ustaw zmienną Actions `VITE_API_BASE_URL` na jego adres (opcjonalnie `CORS_ORIGIN` na serwerze). Proxy jest używane tylko wtedy, gdy bezpośrednie połączenie z dostawcą się nie powiedzie.
 
 ## Firebase
 
@@ -50,7 +44,8 @@ Najbezpieczniej wkleić fine-grained token ograniczony do wybranych repozytorió
 ## Gdzie są dane
 
 - Klucze API i token GitHub są w `localStorage` przeglądarki. Po zalogowaniu klucze API trafiają też do Firestore (bez szyfrowania po stronie aplikacji).
-- Klucze przechodzą przez serwer aplikacji do dostawcy w nagłówku żądania.
+- Klucze są wysyłane z przeglądarki wyłącznie do wybranego dostawcy. Przez serwer proxy przechodzą tylko wtedy, gdy ustawisz `VITE_API_BASE_URL` i bezpośrednie połączenie zawiedzie.
+- Zapytania do Anthropic idą z nagłówkiem `anthropic-dangerous-direct-browser-access`, więc klucz widoczny jest w narzędziach przeglądarki — używaj kluczy z ustawionymi limitami wydatków.
 - Licznik kosztów miesięcznych to szacunek liczony tylko w tej przeglądarce.
 
 ## Testy

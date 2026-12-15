@@ -24,6 +24,7 @@ import {
   Trash2,
   Play,
   FlaskConical,
+  Zap,
 } from "lucide-react";
 import {
   fetchRepositories,
@@ -47,6 +48,7 @@ import { getGithubRepoToken, formatFirebaseAuthError } from "../firebase";
 import type { ArtifactItem } from "../types";
 import { isPreviewableLang } from "./MarkdownContent";
 import { isTestCode } from "../services/testRunner";
+import { saveActiveGithubRepo } from "../utils/storage";
 
 interface GitHubManagerModalProps {
   isOpen: boolean;
@@ -56,6 +58,8 @@ interface GitHubManagerModalProps {
   onSendFileToChat?: (repoFullName: string, filePath: string, fileContent: string) => void;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onRefreshRepoTree?: () => void;
+  githubAutoApprove?: boolean;
+  onToggleGithubAutoApprove?: (enabled: boolean) => void;
 }
 
 export function GitHubManagerModal({
@@ -66,6 +70,8 @@ export function GitHubManagerModal({
   onSendFileToChat,
   onOpenArtifact,
   onRefreshRepoTree,
+  githubAutoApprove = false,
+  onToggleGithubAutoApprove,
 }: GitHubManagerModalProps) {
   const [token, setToken] = useState<string>(() => getStoredGitHubToken());
   const [savedAccounts, setSavedAccounts] = useState<SavedGitHubAccount[]>(() =>
@@ -163,9 +169,7 @@ export function GitHubManagerModal({
     if (!activeRepo) return;
     if (!nextLogin || (connectedLogin && connectedLogin.toLowerCase() !== nextLogin.toLowerCase())) {
       onSelectActiveRepo?.("");
-      if (typeof localStorage !== "undefined") {
-        localStorage.removeItem("kaskada_active_github_repo");
-      }
+      saveActiveGithubRepo("");
     }
   };
 
@@ -436,6 +440,21 @@ export function GitHubManagerModal({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {token && !switchingAccount && onToggleGithubAutoApprove && (
+              <button
+                type="button"
+                onClick={() => onToggleGithubAutoApprove(!githubAutoApprove)}
+                title="Gdy włączone, AI od razu odczytuje, tworzy i zapisuje pliki na GitHubie bez pytania o zgodę za każdym razem"
+                className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition ${
+                  githubAutoApprove
+                    ? "gh-badge-commit border-transparent"
+                    : "gh-surface gh-surface-hover border-[var(--border)] text-[var(--text)]"
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>{githubAutoApprove ? "Auto-GitHub: Wł." : "Auto-GitHub: Wył."}</span>
+              </button>
+            )}
             {switchingAccount && token && (
               <button
                 type="button"

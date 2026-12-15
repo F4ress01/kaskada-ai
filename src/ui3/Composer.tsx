@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ArrowUp, FileText, Github, Paperclip, Plus, Scale, SlidersHorizontal, Square, X } from "lucide-react";
+import { ArrowUp, FileText, Github, Paperclip, Plus, Scale, SlidersHorizontal, Square, X, Zap } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
 import { getFileContent, getStoredGitHubToken } from "../services/githubService";
 import { formatBytes } from "../utils/attachments";
 import { estimateThreadContextTokens, formatContextTokensLabel } from "../utils/chat";
-import { saveSystemPrompt } from "../utils/storage";
+import { saveActiveGithubRepo, saveSystemPrompt } from "../utils/storage";
 import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
 import { ModelPicker } from "./ModelPicker";
 import { useDismiss } from "./useDismiss";
@@ -19,6 +19,7 @@ export function Composer({ app }: { app: AppController }) {
     compareMode, setCompareMode, compareModelIds, readyModels, modelIssues, handleToggleCompareModel, currentModel,
     systemPromptOpen, setSystemPromptOpen, allPresets, presetTitleDraft, setPresetTitleDraft,
     handleApplyPreset, handleSavePreset, handleDeletePreset, scheduleCloudPrefSync,
+    githubConnected, githubAutoApprove, setGithubAutoApprove,
     selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen,
     setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile,
     addRepoFileAttachment, setGithubModalOpen, handleFilesAdded, handlePaste, handleDrop, sendText, handleKeyDown,
@@ -183,12 +184,20 @@ export function Composer({ app }: { app: AppController }) {
                 )}
                 <button
                   type="button"
+                  className="k-link"
+                  onClick={() => setGithubAutoApprove(!githubAutoApprove)}
+                  title="Gdy włączone, AI automatycznie odczytuje, tworzy i zapisuje pliki na GitHubie bez pytania o zgodę"
+                >
+                  {githubAutoApprove ? "auto: wł." : "auto: wył."}
+                </button>
+                <button
+                  type="button"
                   className="k-icon"
                   aria-label="Odłącz repozytorium"
                   onClick={() => {
                     setSelectedGithubRepo("");
                     setRepoFilesList([]);
-                    localStorage.removeItem("kaskada_active_github_repo");
+                    saveActiveGithubRepo("");
                   }}
                 >
                   <X size={12} />
@@ -294,6 +303,19 @@ export function Composer({ app }: { app: AppController }) {
                 >
                   <Github size={15} /> Repozytorium GitHub
                 </button>
+                {(githubConnected || selectedGithubRepo) && (
+                  <button
+                    type="button"
+                    className={`k-menu-item ${githubAutoApprove ? "is-on" : ""}`}
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setGithubAutoApprove(!githubAutoApprove);
+                    }}
+                  >
+                    <Zap size={15} /> {githubAutoApprove ? "Auto-GitHub: Włączony" : "Auto-GitHub: Wyłączony"}
+                    {githubAutoApprove && <span className="k-dot" />}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="k-menu-item"

@@ -17,9 +17,13 @@ import type {
 import { addPendingDeletes, clearPendingDeletes, withoutPendingDeletes } from "../utils/pendingDeletes";
 import {
   claimLocalData,
+  loadProfileName,
+  loadProfilePhoto,
   saveCustomPresets,
   saveGroups,
   saveKeys,
+  saveProfileName,
+  saveProfilePhoto,
   saveSystemPrompt,
 } from "../utils/storage";
 
@@ -68,12 +72,8 @@ export function useCloudSync({
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [accountNotice, setAccountNotice] = useState("");
-  const [profileName, setProfileName] = useState<string>(
-    () => localStorage.getItem("cascade_profile_name_v1") || "Użytkownik"
-  );
-  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>(
-    () => localStorage.getItem("cascade_profile_photo_v1") || ""
-  );
+  const [profileName, setProfileName] = useState<string>(() => loadProfileName());
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>(() => loadProfilePhoto());
   const [searchingCloud, setSearchingCloud] = useState(false);
 
   const prefsSyncTimerRef = useRef<number | null>(null);
@@ -178,15 +178,11 @@ export function useCloudSync({
   }, []);
 
   useEffect(() => {
-    localStorage.setItem("cascade_profile_name_v1", profileName);
+    saveProfileName(profileName);
   }, [profileName]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem("cascade_profile_photo_v1", profilePhotoUrl);
-    } catch {
-      // ignore localStorage quota errors
-    }
+    saveProfilePhoto(profilePhotoUrl);
   }, [profilePhotoUrl]);
 
   const scheduleCloudPrefSync = (

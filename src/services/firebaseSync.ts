@@ -32,6 +32,7 @@ import type {
   ThreadGroup,
 } from "../types";
 import { clampAttachmentText, emptyApiKeys, hasAnyConfiguredProvider } from "../utils/storage";
+import { decryptCloudString, encryptCloudString, isCloudEncrypted } from "../utils/crypto";
 
 const PAGE_SIZE = 500;
 const BATCH_SIZE = 200;
@@ -102,59 +103,80 @@ function buildStrictMeta(meta: MessageMeta | undefined): Record<string, unknown>
   return result;
 }
 
-function buildStrictAttachments(msg: ChatMessage): Array<Record<string, unknown>> | undefined {
+async function buildStrictAttachments(
+  uid: string,
+  msg: ChatMessage
+): Promise<Array<Record<string, unknown>> | undefined> {
   if (!msg.attachments || msg.attachments.length === 0) return undefined;
-  return msg.attachments.slice(0, 6).map((att) => {
-    const clean: Record<string, unknown> = {
-      id: sanitizeFirestoreId(att.id),
-      name: clampString(att.name || "plik", 200),
-      mimeType: clampString(att.mimeType || "application/octet-stream", 120),
-      kind: att.kind === "image" ? "image" : "text",
-      size: typeof att.size === "number" && att.size >= 0 ? att.size : 0,
-    };
-    if (att.kind === "text" && typeof att.textContent === "string") {
-      clean.textContent = clampAttachmentText(att.textContent, CLOUD_TEXT_LIMIT);
-    }
-    return clean;
-  });
+  return Promise.all(
+    msg.attachments.slice(0, 6).map(async (att) => {
+      const cleanName = clampString(att.name || "plik", 200);
+      const clean: Record<string, unknown> = {
+        id: sanitizeFirestoreId(att.id),
+        name: await encryptCloudString(uid, cleanName, "msg:att:name"),
+        mimeType: clampString(att.mimeType || "application/octet-stream", 120),
+        kind: att.kind === "image" ? "image" : "text",
+        size: typeof att.size === "number" && att.size >= 0 ? att.size : 0,
+      };
+      if (att.kind === "text" && typeof att.textContent === "string") {
+        const clampedText = clampAttachmentText(att.textContent, CLOUD_TEXT_LIMIT);
+        clean.textContent = await encryptCloudString(uid, clampedText, "msg:att:text");
+      }
+      return clean;
+    })
+  );
 }
 
-function buildStrictComparisons(
+async function buildStrictComparisons(
+  uid: string,
   comparisons: ComparisonEntry[] | undefined
-): Array<Record<string, unknown>> | undefined {
+): Promise<Array<Record<string, unknown>> | undefined> {
   if (!comparisons || comparisons.length === 0) return undefined;
-  return comparisons.slice(0, 4).map((c) => {
-    const item: Record<string, unknown> = {
-      id: sanitizeFirestoreId(c.id),
-      modelId: clampString(c.modelId || "unknown", 160),
-      modelName: clampString(c.modelName || "Model AI", 160),
-      provider: clampString(c.provider || "openai", 40),
-      content: clampString(c.content || "", 100000),
-    };
-    if (typeof c.error === "string" && c.error.trim()) {
-      item.error = clampString(c.error, 1000);
-    }
-    const cleanMeta = buildStrictMeta(c.meta);
-    if (cleanMeta) {
-      item.meta = cleanMeta;
-    }
-    return item;
-  });
+  return Promise.all(
+    comparisons.slice(0, 4).map(async (c) => {
+      const cleanContent = clampString(c.content || "", 100000);
+      const item: Record<string, unknown> = {
+        id: sanitizeFirestoreId(c.id),
+        modelId: clampString(c.modelId || "unknown", 160),
+        modelName: clampString(c.modelName || "Model AI", 160),
+        provider: clampString(c.provider || "openai", 40),
+        content: await encryptCloudString(uid, cleanContent, "msg:cmp:content"),
+      };
+      if (typeof c.error === "string" && c.error.trim()) {
+        item.error = await encryptCloudString(
+          uid,
+          clampString(c.error, 1000),
+          "msg:cmp:error"
+        );
+      }
+      const cleanMeta = buildStrictMeta(c.meta);
+      if (cleanMeta) {
+        item.meta = cleanMeta;
+      }
+      return item;
+    })
+  );
 }
 
-function buildMessagePayload(
+async function buildMessagePayload(
   uid: string,
   threadId: string,
   msg: ChatMessage,
   orderIndex: number,
   isCreate: boolean
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
+  const cleanContent = clampString(msg.content || "", 100000);
+  const [encryptedContent, cleanAttachments, cleanComparisons] = await Promise.all([
+    encryptCloudString(uid, cleanContent, "msg:content"),
+    buildStrictAttachments(uid, msg),
+    buildStrictComparisons(uid, msg.comparisons),
+  ]);
   const payload: Record<string, unknown> = {
     ownerId: uid,
     threadId,
     orderIndex: Math.max(0, Math.min(100000, orderIndex)),
     kind: msg.kind,
-    content: clampString(msg.content || "", 100000),
+    content: encryptedContent,
     updatedAt: serverTimestamp(),
   };
   if (isCreate) {
@@ -162,9 +184,7 @@ function buildMessagePayload(
   }
   const cleanMeta = buildStrictMeta(msg.meta);
   if (cleanMeta) payload.meta = cleanMeta;
-  const cleanAttachments = buildStrictAttachments(msg);
   if (cleanAttachments) payload.attachments = cleanAttachments;
-  const cleanComparisons = buildStrictComparisons(msg.comparisons);
   if (cleanComparisons) payload.comparisons = cleanComparisons;
   if (typeof msg.selectedCompareId === "string" && msg.selectedCompareId) {
     payload.selectedCompareId = sanitizeFirestoreId(msg.selectedCompareId);
@@ -205,6 +225,7 @@ export async function ensureUserProfile(
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
+      const initialEmail = clampString(user.email || "", 200);
       const initialName = clampString(
         user.displayName || localDefaults.displayName || "Użytkownik",
         120
@@ -213,15 +234,22 @@ export async function ensureUserProfile(
         localDefaults.photoUrl || user.photoURL || "",
         24000
       );
+      const initialPrompt = clampString(localDefaults.systemPrompt || "", 8000);
+      const [encEmail, encName, encPhoto, encPrompt] = await Promise.all([
+        encryptCloudString(uid, initialEmail, "profile:email"),
+        encryptCloudString(uid, initialName, "profile:displayName"),
+        initialPhoto ? encryptCloudString(uid, initialPhoto, "profile:photoUrl") : Promise.resolve(""),
+        encryptCloudString(uid, initialPrompt, "profile:systemPrompt"),
+      ]);
       await setDoc(ref, {
         ownerId: uid,
-        email: clampString(user.email || "", 200),
-        displayName: initialName,
-        ...(initialPhoto ? { photoUrl: initialPhoto } : {}),
+        email: encEmail,
+        displayName: encName,
+        ...(encPhoto ? { photoUrl: encPhoto } : {}),
         theme: localDefaults.theme,
         switchMode: localDefaults.switchMode,
         selectedModelId: clampString(localDefaults.selectedModelId || "", 160),
-        systemPrompt: clampString(localDefaults.systemPrompt || "", 8000),
+        systemPrompt: encPrompt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -236,17 +264,37 @@ export async function ensureUserProfile(
     }
 
     const data = snap.data();
+    const [decEmail, decName, decPhoto, decPrompt] = await Promise.all([
+      decryptCloudString(uid, data.email, "profile:email"),
+      decryptCloudString(uid, data.displayName, "profile:displayName"),
+      decryptCloudString(uid, data.photoUrl, "profile:photoUrl"),
+      decryptCloudString(uid, data.systemPrompt, "profile:systemPrompt"),
+    ]);
+
     const nextEmail = clampString(user.email || "", 200);
-    const storedName = typeof data.displayName === "string" ? data.displayName.trim() : "";
+    const storedName = decName.trim();
     const nextName = clampString(storedName || user.displayName || "Użytkownik", 120);
-    const storedPhoto = typeof data.photoUrl === "string" ? data.photoUrl : "";
+    const storedPhoto = decPhoto;
     const fallbackPhoto = clampString(user.photoURL || "", 24000);
     const resolvedPhoto = storedPhoto || fallbackPhoto;
 
     const patch: Record<string, unknown> = {};
-    if (data.email !== nextEmail) patch.email = nextEmail;
-    if (!storedName && data.displayName !== nextName) patch.displayName = nextName;
-    if (!storedPhoto && resolvedPhoto) patch.photoUrl = resolvedPhoto;
+    if (decEmail !== nextEmail || (nextEmail && !isCloudEncrypted(data.email))) {
+      patch.email = await encryptCloudString(uid, nextEmail, "profile:email");
+    }
+    if (!storedName || !isCloudEncrypted(data.displayName)) {
+      patch.displayName = await encryptCloudString(uid, nextName, "profile:displayName");
+    }
+    if ((!storedPhoto && resolvedPhoto) || (resolvedPhoto && !isCloudEncrypted(data.photoUrl))) {
+      patch.photoUrl = await encryptCloudString(uid, resolvedPhoto, "profile:photoUrl");
+    }
+    if (decPrompt && !isCloudEncrypted(data.systemPrompt)) {
+      patch.systemPrompt = await encryptCloudString(
+        uid,
+        clampString(decPrompt, 8000),
+        "profile:systemPrompt"
+      );
+    }
 
     if (Object.keys(patch).length > 0) {
       await updateDoc(ref, {
@@ -264,7 +312,7 @@ export async function ensureUserProfile(
         typeof data.selectedModelId === "string" && data.selectedModelId
           ? data.selectedModelId
           : null,
-      systemPrompt: typeof data.systemPrompt === "string" ? data.systemPrompt : "",
+      systemPrompt: decPrompt,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -300,14 +348,23 @@ export async function loadUserCloudData(
     const keysSnap = await getDoc(doc(db, "users", uid, "secrets", "apiKeys"));
     if (keysSnap.exists()) {
       const d = keysSnap.data();
+      const [openai, anthropic, gemini, groq, openrouter, nvidia, mistral] = await Promise.all([
+        decryptCloudString(uid, d.openai, "secret:openai"),
+        decryptCloudString(uid, d.anthropic, "secret:anthropic"),
+        decryptCloudString(uid, d.gemini, "secret:gemini"),
+        decryptCloudString(uid, d.groq, "secret:groq"),
+        decryptCloudString(uid, d.openrouter, "secret:openrouter"),
+        decryptCloudString(uid, d.nvidia, "secret:nvidia"),
+        decryptCloudString(uid, d.mistral, "secret:mistral"),
+      ]);
       cloudKeys = {
-        openai: typeof d.openai === "string" ? d.openai : "",
-        anthropic: typeof d.anthropic === "string" ? d.anthropic : "",
-        gemini: typeof d.gemini === "string" ? d.gemini : "",
-        groq: typeof d.groq === "string" ? d.groq : "",
-        openrouter: typeof d.openrouter === "string" ? d.openrouter : "",
-        nvidia: typeof d.nvidia === "string" ? d.nvidia : "",
-        mistral: typeof d.mistral === "string" ? d.mistral : "",
+        openai,
+        anthropic,
+        gemini,
+        groq,
+        openrouter,
+        nvidia,
+        mistral,
         ollamaEnabled: Boolean(d.ollamaEnabled),
       };
     } else if (hasAnyConfiguredProvider(localDefaults.keys)) {
@@ -323,7 +380,7 @@ export async function loadUserCloudData(
 
   // 2. Load thread groups
   const groupsPath = `users/${uid}/groups`;
-  const groups: ThreadGroup[] = [];
+  let groups: ThreadGroup[] = [];
   try {
     const q = query(
       collection(db, "users", uid, "groups"),
@@ -331,15 +388,18 @@ export async function loadUserCloudData(
       limit(50)
     );
     const snap = await getDocs(q);
-    snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      groups.push({
-        id: docSnap.id,
-        name: typeof d.name === "string" ? d.name : "Grupa",
-        createdAt: d.createdAt?.toMillis?.() ?? Date.now(),
-        updatedAt: d.updatedAt?.toMillis?.() ?? Date.now(),
-      });
-    });
+    groups = await Promise.all(
+      snap.docs.map(async (docSnap) => {
+        const d = docSnap.data();
+        const name = (await decryptCloudString(uid, d.name, "group:name")) || "Grupa";
+        return {
+          id: docSnap.id,
+          name,
+          createdAt: d.createdAt?.toMillis?.() ?? Date.now(),
+          updatedAt: d.updatedAt?.toMillis?.() ?? Date.now(),
+        };
+      })
+    );
     groups.sort((a, b) => a.name.localeCompare(b.name, "pl"));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, groupsPath);
@@ -347,7 +407,7 @@ export async function loadUserCloudData(
 
   // 3. Load system prompt presets
   const presetsPath = `users/${uid}/presets`;
-  const presets: SystemPromptPreset[] = [];
+  let presets: SystemPromptPreset[] = [];
   try {
     const q = query(
       collection(db, "users", uid, "presets"),
@@ -355,15 +415,21 @@ export async function loadUserCloudData(
       limit(50)
     );
     const snap = await getDocs(q);
-    snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      presets.push({
-        id: docSnap.id,
-        title: typeof d.title === "string" ? d.title : "Szablon",
-        prompt: typeof d.prompt === "string" ? d.prompt : "",
-        updatedAt: d.updatedAt?.toMillis?.() ?? Date.now(),
-      });
-    });
+    presets = await Promise.all(
+      snap.docs.map(async (docSnap) => {
+        const d = docSnap.data();
+        const [title, prompt] = await Promise.all([
+          decryptCloudString(uid, d.title, "preset:title"),
+          decryptCloudString(uid, d.prompt, "preset:prompt"),
+        ]);
+        return {
+          id: docSnap.id,
+          title: title || "Szablon",
+          prompt,
+          updatedAt: d.updatedAt?.toMillis?.() ?? Date.now(),
+        };
+      })
+    );
     presets.sort((a, b) => b.updatedAt - a.updatedAt);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, presetsPath);
@@ -371,21 +437,24 @@ export async function loadUserCloudData(
 
   // 4. Load threads metadata (messages fetched lazily for quota efficiency)
   const threadsPath = `users/${uid}/threads`;
-  const threads: ChatThread[] = [];
+  let threads: ChatThread[] = [];
   try {
     const snap = await fetchAllOwned(uid, "users", uid, "threads");
-    snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      threads.push({
-        id: docSnap.id,
-        title: typeof d.title === "string" ? d.title : "Rozmowa",
-        groupId: typeof d.groupId === "string" ? d.groupId : "",
-        updatedAt:
-          typeof d.clientUpdatedAt === "number" ? d.clientUpdatedAt : Date.now(),
-        messages: [],
-        messagesLoaded: false,
-      });
-    });
+    threads = await Promise.all(
+      snap.map(async (docSnap) => {
+        const d = docSnap.data();
+        const title = (await decryptCloudString(uid, d.title, "thread:title")) || "Rozmowa";
+        return {
+          id: docSnap.id,
+          title,
+          groupId: typeof d.groupId === "string" ? d.groupId : "",
+          updatedAt:
+            typeof d.clientUpdatedAt === "number" ? d.clientUpdatedAt : Date.now(),
+          messages: [],
+          messagesLoaded: false,
+        };
+      })
+    );
     threads.sort((a, b) => b.updatedAt - a.updatedAt);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, threadsPath);
@@ -402,24 +471,56 @@ export async function loadCloudThreadMessages(
   const path = `users/${uid}/threads/${cleanThreadId}/messages`;
   try {
     const snap = await fetchAllOwned(uid, "users", uid, "threads", cleanThreadId, "messages");
-    const loaded: Array<{ orderIndex: number; msg: ChatMessage }> = [];
-    snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      loaded.push({
-        orderIndex: typeof d.orderIndex === "number" ? d.orderIndex : 0,
-        msg: {
-          id: docSnap.id,
-          kind: d.kind,
-          content: typeof d.content === "string" ? d.content : "",
-          streaming: false,
-          meta: d.meta,
-          attachments: Array.isArray(d.attachments) ? d.attachments : undefined,
-          comparisons: Array.isArray(d.comparisons) ? d.comparisons : undefined,
-          selectedCompareId:
-            typeof d.selectedCompareId === "string" ? d.selectedCompareId : undefined,
-        },
-      });
-    });
+    const loaded = await Promise.all(
+      snap.map(async (docSnap) => {
+        const d = docSnap.data();
+        const [content, attachments, comparisons] = await Promise.all([
+          decryptCloudString(uid, d.content, "msg:content"),
+          Array.isArray(d.attachments)
+            ? Promise.all(
+                d.attachments.map(async (att: Record<string, unknown>) => ({
+                  ...att,
+                  name: (await decryptCloudString(uid, att.name, "msg:att:name")) || "plik",
+                  ...(typeof att.textContent === "string"
+                    ? {
+                        textContent: await decryptCloudString(
+                          uid,
+                          att.textContent,
+                          "msg:att:text"
+                        ),
+                      }
+                    : {}),
+                }))
+              )
+            : Promise.resolve(undefined),
+          Array.isArray(d.comparisons)
+            ? Promise.all(
+                d.comparisons.map(async (c: Record<string, unknown>) => ({
+                  ...c,
+                  content: await decryptCloudString(uid, c.content, "msg:cmp:content"),
+                  ...(typeof c.error === "string"
+                    ? { error: await decryptCloudString(uid, c.error, "msg:cmp:error") }
+                    : {}),
+                }))
+              )
+            : Promise.resolve(undefined),
+        ]);
+        return {
+          orderIndex: typeof d.orderIndex === "number" ? d.orderIndex : 0,
+          msg: {
+            id: docSnap.id,
+            kind: d.kind,
+            content,
+            streaming: false,
+            meta: d.meta,
+            attachments: attachments as ChatMessage["attachments"],
+            comparisons: comparisons as ChatMessage["comparisons"],
+            selectedCompareId:
+              typeof d.selectedCompareId === "string" ? d.selectedCompareId : undefined,
+          },
+        };
+      })
+    );
     loaded.sort((a, b) => a.orderIndex - b.orderIndex);
     return loaded.map((item) => item.msg);
   } catch (err) {
@@ -430,14 +531,23 @@ export async function loadCloudThreadMessages(
 export async function saveCloudApiKeys(uid: string, keys: ApiKeys): Promise<void> {
   const path = `users/${uid}/secrets/apiKeys`;
   const ref = doc(db, "users", uid, "secrets", "apiKeys");
+  const [openai, anthropic, gemini, groq, openrouter, nvidia, mistral] = await Promise.all([
+    encryptCloudString(uid, clampString(keys.openai.trim(), 512), "secret:openai"),
+    encryptCloudString(uid, clampString(keys.anthropic.trim(), 512), "secret:anthropic"),
+    encryptCloudString(uid, clampString(keys.gemini.trim(), 512), "secret:gemini"),
+    encryptCloudString(uid, clampString(keys.groq.trim(), 512), "secret:groq"),
+    encryptCloudString(uid, clampString(keys.openrouter.trim(), 512), "secret:openrouter"),
+    encryptCloudString(uid, clampString(keys.nvidia.trim(), 512), "secret:nvidia"),
+    encryptCloudString(uid, clampString(keys.mistral.trim(), 512), "secret:mistral"),
+  ]);
   const cleanPayload = {
-    openai: clampString(keys.openai.trim(), 512),
-    anthropic: clampString(keys.anthropic.trim(), 512),
-    gemini: clampString(keys.gemini.trim(), 512),
-    groq: clampString(keys.groq.trim(), 512),
-    openrouter: clampString(keys.openrouter.trim(), 512),
-    nvidia: clampString(keys.nvidia.trim(), 512),
-    mistral: clampString(keys.mistral.trim(), 512),
+    openai,
+    anthropic,
+    gemini,
+    groq,
+    openrouter,
+    nvidia,
+    mistral,
     ollamaEnabled: Boolean(keys.ollamaEnabled),
     updatedAt: serverTimestamp(),
   };
@@ -478,7 +588,11 @@ export async function saveCloudUserPreferences(
     updatePayload.selectedModelId = clampString(partial.selectedModelId, 160);
   }
   if (typeof partial.systemPrompt === "string") {
-    updatePayload.systemPrompt = clampString(partial.systemPrompt, 8000);
+    updatePayload.systemPrompt = await encryptCloudString(
+      uid,
+      clampString(partial.systemPrompt, 8000),
+      "profile:systemPrompt"
+    );
   }
 
   try {
@@ -498,13 +612,25 @@ export async function saveCloudUserProfileFields(
     updatedAt: serverTimestamp(),
   };
   if (typeof patch.displayName === "string") {
-    updatePayload.displayName = clampString(patch.displayName.trim() || "Użytkownik", 120);
+    updatePayload.displayName = await encryptCloudString(
+      uid,
+      clampString(patch.displayName.trim() || "Użytkownik", 120),
+      "profile:displayName"
+    );
   }
   if (typeof patch.photoUrl === "string") {
-    updatePayload.photoUrl = clampString(patch.photoUrl, 24000);
+    updatePayload.photoUrl = await encryptCloudString(
+      uid,
+      clampString(patch.photoUrl, 24000),
+      "profile:photoUrl"
+    );
   }
   if (typeof patch.email === "string") {
-    updatePayload.email = clampString(patch.email.trim(), 200);
+    updatePayload.email = await encryptCloudString(
+      uid,
+      clampString(patch.email.trim(), 200),
+      "profile:email"
+    );
   }
   try {
     await updateDoc(ref, updatePayload);
@@ -521,17 +647,22 @@ export async function saveCloudGroup(
   const gid = sanitizeFirestoreId(group.id);
   const path = `users/${uid}/groups/${gid}`;
   const ref = doc(db, "users", uid, "groups", gid);
+  const encryptedName = await encryptCloudString(
+    uid,
+    clampString(group.name.trim() || "Grupa", 80),
+    "group:name"
+  );
   try {
     if (isNew) {
       await setDoc(ref, {
         ownerId: uid,
-        name: clampString(group.name.trim() || "Grupa", 80),
+        name: encryptedName,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(ref, {
-        name: clampString(group.name.trim() || "Grupa", 80),
+        name: encryptedName,
         updatedAt: serverTimestamp(),
       });
     }
@@ -572,19 +703,23 @@ export async function saveCloudPreset(
   const pid = sanitizeFirestoreId(preset.id);
   const path = `users/${uid}/presets/${pid}`;
   const ref = doc(db, "users", uid, "presets", pid);
+  const [encryptedTitle, encryptedPrompt] = await Promise.all([
+    encryptCloudString(uid, clampString(preset.title.trim() || "Szablon", 100), "preset:title"),
+    encryptCloudString(uid, clampString(preset.prompt.trim() || " ", 8000), "preset:prompt"),
+  ]);
   try {
     if (isNew) {
       await setDoc(ref, {
         ownerId: uid,
-        title: clampString(preset.title.trim() || "Szablon", 100),
-        prompt: clampString(preset.prompt.trim() || " ", 8000),
+        title: encryptedTitle,
+        prompt: encryptedPrompt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(ref, {
-        title: clampString(preset.title.trim() || "Szablon", 100),
-        prompt: clampString(preset.prompt.trim() || " ", 8000),
+        title: encryptedTitle,
+        prompt: encryptedPrompt,
         updatedAt: serverTimestamp(),
       });
     }
@@ -607,12 +742,17 @@ export async function ensureCloudThread(uid: string, thread: ChatThread): Promis
   const tid = sanitizeFirestoreId(thread.id);
   const path = `users/${uid}/threads/${tid}`;
   const ref = doc(db, "users", uid, "threads", tid);
+  const encryptedTitle = await encryptCloudString(
+    uid,
+    clampString(thread.title.trim() || "Nowa rozmowa", 200),
+    "thread:title"
+  );
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
         ownerId: uid,
-        title: clampString(thread.title.trim() || "Nowa rozmowa", 200),
+        title: encryptedTitle,
         groupId: thread.groupId ? sanitizeFirestoreId(thread.groupId) : "",
         clientUpdatedAt: thread.updatedAt || Date.now(),
         createdAt: serverTimestamp(),
@@ -620,7 +760,7 @@ export async function ensureCloudThread(uid: string, thread: ChatThread): Promis
       });
     } else {
       await updateDoc(ref, {
-        title: clampString(thread.title.trim() || "Nowa rozmowa", 200),
+        title: encryptedTitle,
         groupId: thread.groupId ? sanitizeFirestoreId(thread.groupId) : "",
         clientUpdatedAt: thread.updatedAt || Date.now(),
         updatedAt: serverTimestamp(),
@@ -642,9 +782,14 @@ export async function updateCloudThreadMeta(
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
+      const encryptedTitle = await encryptCloudString(
+        uid,
+        clampString((patch.title ?? "Nowa rozmowa").trim() || "Nowa rozmowa", 200),
+        "thread:title"
+      );
       await setDoc(ref, {
         ownerId: uid,
-        title: clampString((patch.title ?? "Nowa rozmowa").trim() || "Nowa rozmowa", 200),
+        title: encryptedTitle,
         groupId: patch.groupId ? sanitizeFirestoreId(patch.groupId) : "",
         clientUpdatedAt: patch.clientUpdatedAt ?? Date.now(),
         createdAt: serverTimestamp(),
@@ -658,7 +803,11 @@ export async function updateCloudThreadMeta(
       updatedAt: serverTimestamp(),
     };
     if (typeof patch.title === "string") {
-      updateData.title = clampString(patch.title.trim() || "Nowa rozmowa", 200);
+      updateData.title = await encryptCloudString(
+        uid,
+        clampString(patch.title.trim() || "Nowa rozmowa", 200),
+        "thread:title"
+      );
     }
     if (typeof patch.groupId === "string") {
       updateData.groupId = patch.groupId ? sanitizeFirestoreId(patch.groupId) : "";
@@ -700,18 +849,26 @@ export async function syncCloudThreadFull(
       .filter((id) => existingIds.has(id) && !keptIds.has(id))
       .map((id) => (batch) => batch.delete(doc(db, "users", uid, "threads", tid, "messages", id)));
 
-    thread.messages.forEach((msg, i) => {
-      const mid = sanitizeFirestoreId(msg.id);
-      const ref = doc(db, "users", uid, "threads", tid, "messages", mid);
-      if (existingIds.has(mid)) {
-        const updatePayload = buildMessagePayload(uid, tid, msg, i, false);
-        delete updatePayload.ownerId;
-        delete updatePayload.threadId;
-        ops.push((batch) => batch.update(ref, updatePayload));
+    const messagePayloads = await Promise.all(
+      thread.messages.map(async (msg, i) => {
+        const mid = sanitizeFirestoreId(msg.id);
+        const ref = doc(db, "users", uid, "threads", tid, "messages", mid);
+        const isExisting = existingIds.has(mid);
+        const payload = await buildMessagePayload(uid, tid, msg, i, !isExisting);
+        if (isExisting) {
+          delete payload.ownerId;
+          delete payload.threadId;
+        }
+        return { ref, isExisting, payload };
+      })
+    );
+    for (const item of messagePayloads) {
+      if (item.isExisting) {
+        ops.push((batch) => batch.update(item.ref, item.payload));
       } else {
-        ops.push((batch) => batch.set(ref, buildMessagePayload(uid, tid, msg, i, true)));
+        ops.push((batch) => batch.set(item.ref, item.payload));
       }
-    });
+    }
     await commitInChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);

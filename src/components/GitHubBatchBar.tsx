@@ -9,6 +9,7 @@ import {
   Github,
   Loader2,
   Play,
+  Zap,
 } from "lucide-react";
 import {
   applyCommit,
@@ -19,15 +20,16 @@ import {
   type GitHubActionResult,
 } from "../services/githubService";
 import { collapseDiff, diffLines } from "../utils/diff";
-import type { BatchGitHubWriteItem } from "../utils/githubActions";
+import { buildGitHubActionKey, type BatchGitHubWriteItem } from "../utils/githubActions";
 import { RepoFileContext } from "./RepoFileContext";
 
 interface GitHubBatchBarProps {
   items: BatchGitHubWriteItem[];
+  messageId?: string;
   onOpenConnectModal?: () => void;
 }
 
-export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProps) {
+export function GitHubBatchBar({ items, messageId, onOpenConnectModal }: GitHubBatchBarProps) {
   const repoCtx = useContext(RepoFileContext);
   const [token, setToken] = useState(() => getStoredGitHubToken());
   const itemIdsKey = useMemo(() => items.map((it) => it.id).join("|"), [items]);
@@ -60,6 +62,15 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
     [items, selectedIds]
   );
 
+  const getItemAutoState = (item: BatchGitHubWriteItem) =>
+    repoCtx?.githubActionStates[buildGitHubActionKey(messageId, item.rawJson)];
+
+  const getItemPreview = (item: BatchGitHubWriteItem): CommitPreview | undefined =>
+    previews[item.id] ?? getItemAutoState(item)?.preview;
+
+  const getItemResult = (item: BatchGitHubWriteItem): GitHubActionResult | undefined =>
+    results[item.id] ?? getItemAutoState(item)?.result;
+
   const toggleItem = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -69,24 +80,27 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
     });
   };
 
+  const anyAutoRunning = items.some((it) => getItemAutoState(it)?.status === "running");
+  const githubAutoApprove = Boolean(repoCtx?.githubAutoApprove);
+
   const allSelectedChecked =
     selectedItems.length > 0 &&
-    selectedItems.every(
-      (it) =>
-        Boolean(previews[it.id]) &&
-        (!branchDraft.trim() || previews[it.id].branch === branchDraft.trim())
-    );
+    selectedItems.every((it) => {
+      const p = getItemPreview(it);
+      return Boolean(p) && (!branchDraft.trim() || p!.branch === branchDraft.trim());
+    });
 
   const hasClippedSelected = selectedItems.some((it) =>
-    previews[it.id]?.after.includes("[...plik ucięty")
+    getItemPreview(it)?.after.includes("[...plik ucięty")
   );
 
-  const directToDefault = selectedItems.some(
-    (it) => previews[it.id] && previews[it.id].branch === previews[it.id].defaultBranch
-  );
+  const directToDefault = selectedItems.some((it) => {
+    const p = getItemPreview(it);
+    return p && p.branch === p.defaultBranch;
+  });
 
   const allDone =
-    selectedItems.length > 0 && selectedItems.every((it) => results[it.id]?.success);
+    selectedItems.length > 0 && selectedItems.every((it) => getItemResult(it)?.success);
 
   const handleCheckAll = async () => {
     const activeToken = getStoredGitHubToken();
@@ -143,9 +157,63 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
 
     try {
       for (const item of selectedItems) {
-        if (results[item.id]?.success) continue;
-        const preview = previews[item.id];
+        if (getItemResult(item)?.success) continue;
+        const preview = getItemPreview(item);
         if (!preview) continue;
+        const branchKey = `${preview.owner}/${preview.repo}:${preview.branch}`;
+        const res = await applyCommit(
+          activeToken,
+          {
+            ...preview,
+            branchExists: preview.branchExists || createdBranches.has(branchKey),
+          },
+          item.payload.message
+        );
+        createdBranches.add(branchKey);
+        anyCommitted = true;
+        setResults((prev) => ({ ...prev, [item.id]: res }));
+      }
+      if (anyCommitted) {
+        repoCtx?.refreshRepoTree();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Błąd podczas grupowego commita.");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleApplyAllWithAutoPermission = async (enableAutoFirst: boolean) => {
+    const activeToken = getStoredGitHubToken();
+    if (!activeToken) {
+      if (onOpenConnectModal) onOpenConnectModal();
+      else setError("Połącz konto GitHub.");
+      return;
+    }
+    if (selectedItems.length === 0) return;
+    if (enableAutoFirst) {
+      repoCtx?.setGithubAutoApprove(true);
+    }
+
+    setApplying(true);
+    setError(null);
+    const createdBranches = new Set<string>();
+    let anyCommitted = false;
+
+    try {
+      for (const item of selectedItems) {
+        if (getItemResult(item)?.success) continue;
+        const existingPreview = getItemPreview(item);
+        const preview =
+          existingPreview && (!branchDraft.trim() || existingPreview.branch === branchDraft.trim())
+            ? existingPreview
+            : await previewCommit(activeToken, item.payload, branchDraft.trim() || undefined);
+
+        setPreviews((prev) => ({ ...prev, [item.id]: preview }));
+        if (preview.after.includes("[...plik ucięty")) {
+          setError(`Plik ${item.payload.path} zawiera znacznik ucięcia — commit zablokowany.`);
+          continue;
+        }
         const branchKey = `${preview.owner}/${preview.repo}:${preview.branch}`;
         const res = await applyCommit(
           activeToken,
@@ -189,6 +257,11 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
               <Github className="w-3.5 h-3.5" />
               <span>Połącz z GitHub</span>
             </button>
+          ) : anyAutoRunning ? (
+            <span className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-lg gh-surface border border-[var(--border)]">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Wykonywanie automatyczne…</span>
+            </span>
           ) : allDone ? (
             <span className="flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg gh-badge-commit">
               <Check className="w-3.5 h-3.5" />
@@ -206,7 +279,7 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
                 <span>Sprawdź wybrane ({selectedItems.length})</span>
               </button>
 
-              {allSelectedChecked && (
+              {allSelectedChecked ? (
                 <button
                   type="button"
                   disabled={applying || checking || hasClippedSelected}
@@ -216,13 +289,36 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
                   {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                   <span>Zatwierdź wszystkie ({selectedItems.length})</span>
                 </button>
+              ) : githubAutoApprove ? (
+                <button
+                  type="button"
+                  disabled={applying || checking || selectedItems.length === 0}
+                  onClick={() => void handleApplyAllWithAutoPermission(false)}
+                  className="px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium flex items-center gap-1.5 transition disabled:opacity-50"
+                >
+                  {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  <span>Zapisz wszystkie ({selectedItems.length})</span>
+                </button>
+              ) : null}
+
+              {!githubAutoApprove && (
+                <button
+                  type="button"
+                  disabled={applying || checking || selectedItems.length === 0 || hasClippedSelected}
+                  onClick={() => void handleApplyAllWithAutoPermission(true)}
+                  title="Zapisz wszystkie zmiany teraz i nie pytaj więcej o kolejne akcje GitHub"
+                  className="px-3 py-1.5 rounded-xl gh-surface gh-surface-hover border border-[var(--border-strong)] text-xs font-medium text-[var(--text)] flex items-center gap-1.5 transition disabled:opacity-50"
+                >
+                  <Zap className="w-3.5 h-3.5 gh-text-success" />
+                  <span>Zatwierdź wszystkie i nie pytaj więcej</span>
+                </button>
               )}
             </>
           )}
         </div>
       </div>
 
-      {token && (
+      {token && !allDone && (
         <label className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs text-[var(--text-muted)]">
           <span className="shrink-0">Gałąź docelowa:</span>
           <input
@@ -244,8 +340,9 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
       <div className="gh-batch-list">
         {items.map((item) => {
           const checked = selectedIds.has(item.id);
-          const preview = previews[item.id];
-          const res = results[item.id];
+          const autoItem = getItemAutoState(item);
+          const preview = getItemPreview(item);
+          const res = getItemResult(item);
           const diff = preview ? diffLines(preview.before, preview.after) : null;
           const added = diff ? diff.filter((l) => l.type === "add").length : 0;
           const removed = diff ? diff.filter((l) => l.type === "del").length : 0;
@@ -258,7 +355,7 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
                   <input
                     type="checkbox"
                     checked={checked}
-                    disabled={applying || Boolean(res?.success)}
+                    disabled={applying || anyAutoRunning || Boolean(res?.success)}
                     onChange={() => toggleItem(item.id)}
                   />
                   <span className="font-mono text-[var(--text)] truncate" title={item.payload.path}>
@@ -270,6 +367,9 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
                 </label>
 
                 <div className="flex items-center gap-2 shrink-0 text-xs font-mono">
+                  {autoItem?.status === "running" && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)]" />
+                  )}
                   {preview && (
                     <>
                       <span className="gh-text-success">+{added}</span>

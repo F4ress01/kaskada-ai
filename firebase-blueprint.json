@@ -14,18 +14,18 @@
         },
         "email": {
           "type": "string",
-          "description": "Zweryfikowany adres e-mail użytkownika.",
-          "maxLength": 200
+          "description": "Zaszyfrowany (AES-GCM) zweryfikowany adres e-mail użytkownika.",
+          "maxLength": 800
         },
         "displayName": {
           "type": "string",
-          "description": "Nazwa wyświetlana użytkownika.",
-          "maxLength": 120
+          "description": "Zaszyfrowana nazwa wyświetlana użytkownika.",
+          "maxLength": 600
         },
         "photoUrl": {
           "type": "string",
-          "description": "Zdjęcie profilowe użytkownika (adres URL lub skompresowana miniatura Data URL).",
-          "maxLength": 24000
+          "description": "Zaszyfrowane zdjęcie profilowe użytkownika (adres URL lub skompresowana miniatura Data URL).",
+          "maxLength": 36000
         },
         "theme": {
           "type": "string",
@@ -44,8 +44,8 @@
         },
         "systemPrompt": {
           "type": "string",
-          "description": "Domyślna instrukcja systemowa użytkownika.",
-          "maxLength": 8000
+          "description": "Zaszyfrowana domyślna instrukcja systemowa użytkownika.",
+          "maxLength": 36000
         },
         "createdAt": {
           "type": "string",
@@ -71,13 +71,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "openai": { "type": "string", "maxLength": 512 },
-        "anthropic": { "type": "string", "maxLength": 512 },
-        "gemini": { "type": "string", "maxLength": 512 },
-        "groq": { "type": "string", "maxLength": 512 },
-        "openrouter": { "type": "string", "maxLength": 512 },
-        "nvidia": { "type": "string", "maxLength": 512 },
-        "mistral": { "type": "string", "maxLength": 512 },
+        "openai": { "type": "string", "maxLength": 1024 },
+        "anthropic": { "type": "string", "maxLength": 1024 },
+        "gemini": { "type": "string", "maxLength": 1024 },
+        "groq": { "type": "string", "maxLength": 1024 },
+        "openrouter": { "type": "string", "maxLength": 1024 },
+        "nvidia": { "type": "string", "maxLength": 1024 },
+        "mistral": { "type": "string", "maxLength": 1024 },
         "ollamaEnabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -98,7 +98,7 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80
+          "maxLength": 512
         },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -119,12 +119,12 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 100
+          "maxLength": 512
         },
         "prompt": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 8000
+          "maxLength": 36000
         },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -145,7 +145,7 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 1200
         },
         "groupId": {
           "type": "string",
@@ -182,7 +182,7 @@
         },
         "content": {
           "type": "string",
-          "maxLength": 100000
+          "maxLength": 200000
         },
         "meta": { "type": "object" },
         "attachments": { "type": "array" },

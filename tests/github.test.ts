@@ -13,11 +13,22 @@ import {
   switchStoredGitHubAccount,
   verifyGitHubToken,
 } from "../src/services/githubService";
+import { extractGithubTokenFromAuthError, formatFirebaseAuthError } from "../src/firebase";
+import {
+  buildGitHubActionKey,
+  extractBatchGitHubWrites,
+  extractGitHubActions,
+} from "../src/utils/githubActions";
+import { loadGithubAutoApprove, saveGithubAutoApprove } from "../src/utils/storage";
 
 const store = new Map<string, string>();
 Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
   value: {
+    get length() {
+      return store.size;
+    },
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, v),
     removeItem: (k: string) => void store.delete(k),
@@ -181,5 +192,53 @@ test("zapisane konta GitHub można dodawać, przełączać i usuwać", () => {
   const empty = removeSavedGitHubAccount("bob");
   assert.equal(empty.length, 0);
   assert.equal(getStoredGitHubToken(), "");
+});
+
+test("extractGithubTokenFromAuthError i formatFirebaseAuthError obsługują błędy OAuth i user-mismatch", () => {
+  const errWithToken = {
+    code: "auth/account-exists-with-different-credential",
+    customData: { _tokenResponse: { oauthAccessToken: "gho_recovered_token_123" } },
+  };
+  assert.equal(extractGithubTokenFromAuthError(errWithToken), "gho_recovered_token_123");
+  assert.equal(extractGithubTokenFromAuthError({ code: "auth/user-mismatch" }), null);
+
+  assert.match(formatFirebaseAuthError({ code: "auth/user-mismatch" }), /Wybrane konto nie zgadza się/);
+  assert.match(formatFirebaseAuthError({ code: "auth/popup-blocked" }), /zablokowała wyskakujące okno/);
+  assert.match(formatFirebaseAuthError({ code: "auth/credential-already-in-use" }), /powiązane z innym profilem/);
+});
+
+test("extractGitHubActions, buildGitHubActionKey oraz saveGithubAutoApprove działają spójnie", () => {
+  assert.equal(loadGithubAutoApprove(), false);
+  saveGithubAutoApprove(true);
+  assert.equal(loadGithubAutoApprove(), true);
+  saveGithubAutoApprove(false);
+  assert.equal(loadGithubAutoApprove(), false);
+
+  const md = [
+    "Najpierw odczytuję plik:",
+    "```github-action",
+    '{ "action": "read_file", "repo": "user/demo", "path": "src/a.ts" }',
+    "```",
+    "Potem zapisuję dwa pliki:",
+    "```github-action",
+    '{ "action": "commit", "repo": "user/demo", "path": "src/a.ts", "content": "export const a = 1;" }',
+    "```",
+    "```github-action",
+    '{ "action": "create_file", "repo": "user/demo", "path": "src/b.ts", "content": "export const b = 2;" }',
+    "```",
+  ].join("\n");
+
+  const actions = extractGitHubActions(md);
+  assert.equal(actions.length, 3);
+  assert.equal(actions[0].payload.action, "read_file");
+  assert.equal(actions[1].payload.action, "commit");
+  assert.equal(actions[2].payload.action, "create_file");
+
+  const batch = extractBatchGitHubWrites(md);
+  assert.equal(batch.length, 2);
+  assert.equal(
+    buildGitHubActionKey("msg-1", actions[1].rawJson),
+    buildGitHubActionKey("msg-1", batch[0].rawJson)
+  );
 });
 

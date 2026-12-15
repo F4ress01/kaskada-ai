@@ -142,7 +142,7 @@ export function Conversation({ app }: { app: AppController }) {
                       </div>
                     </div>
                   ) : (
-                    <MarkdownContent content={msg.content} onOpenGithubModal={() => setGithubModalOpen(true)} />
+                    <MarkdownContent content={msg.content} messageId={msg.id} onOpenGithubModal={() => setGithubModalOpen(true)} />
                   )}
                 </div>
                 {!editing && !isBusy && (
@@ -186,7 +186,7 @@ export function Conversation({ app }: { app: AppController }) {
                         ) : e.streaming && !e.content ? (
                           <Elapsed since={e.startedAt} now={nowTick} label={`Czekam na ${e.modelName}`} />
                         ) : (
-                          <MarkdownContent content={e.content} onOpenArtifact={(a) => setActiveArtifact(a)} onOpenGithubModal={() => setGithubModalOpen(true)} />
+                          <MarkdownContent content={e.content} messageId={`${msg.id}:${e.id}`} onOpenArtifact={(a) => setActiveArtifact(a)} onOpenGithubModal={() => setGithubModalOpen(true)} />
                         )}
                       </div>
                       {e.meta && (
@@ -220,7 +220,7 @@ export function Conversation({ app }: { app: AppController }) {
                   <Elapsed since={msg.streamingStartedAt} now={nowTick} label={`Czekam na ${waitName}`} />
                 ) : (
                   <div className={`k-prose ${msg.streaming ? "is-streaming" : ""}`}>
-                    <MarkdownContent content={msg.content} onOpenArtifact={(a) => setActiveArtifact(a)} onOpenGithubModal={() => setGithubModalOpen(true)} />
+                    <MarkdownContent content={msg.content} messageId={msg.id} onOpenArtifact={(a) => setActiveArtifact(a)} onOpenGithubModal={() => setGithubModalOpen(true)} />
                   </div>
                 )}
                 {msg.streaming && msg.content && <Elapsed since={msg.streamingStartedAt} now={nowTick} label={waitName} />}

@@ -144,13 +144,13 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
   },
   {
     id: 9,
-    name: "Oversized API key field (> 512 chars)",
+    name: "Oversized API key field (> 1024 chars)",
     actorUid: "user_1",
     emailVerified: true,
     operation: "update",
     path: "/users/user_1/secrets/apiKeys",
     payload: {
-      openai: "sk-" + "a".repeat(600),
+      openai: "kenc1:" + "a".repeat(1100),
     },
     expected: "PERMISSION_DENIED",
   },

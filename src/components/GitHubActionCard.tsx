@@ -15,7 +15,9 @@ import {
   Github,
   Play,
   Send,
+  Zap,
 } from "lucide-react";
+import { buildGitHubActionKey } from "../utils/githubActions";
 import {
   applyCommit,
   executeGitHubAction,
@@ -34,10 +36,16 @@ import {
 interface GitHubActionCardProps {
   payload: GitHubActionPayload;
   rawJson: string;
+  messageId?: string;
   onOpenConnectModal?: () => void;
 }
 
-export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHubActionCardProps) {
+export function GitHubActionCard({
+  payload,
+  rawJson,
+  messageId,
+  onOpenConnectModal,
+}: GitHubActionCardProps) {
   const [token, setToken] = useState(() => getStoredGitHubToken());
   const [executing, setExecuting] = useState(false);
   const [result, setResult] = useState<GitHubActionResult | null>(null);
@@ -60,6 +68,13 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
   const [notice, setNotice] = useState("");
   const [sentToAi, setSentToAi] = useState(false);
   const repoCtx = useContext(RepoFileContext);
+  const actionKey = buildGitHubActionKey(messageId, rawJson);
+  const autoState = repoCtx?.githubActionStates[actionKey];
+  const githubAutoApprove = Boolean(repoCtx?.githubAutoApprove);
+  const effectiveExecuting = executing || autoState?.status === "running";
+  const effectiveResult = result ?? autoState?.result ?? null;
+  const effectivePreview = preview ?? autoState?.preview ?? null;
+  const effectiveError = error ?? autoState?.error ?? null;
 
   const action = payload.action?.toLowerCase();
   const isCommit = action === "commit" || action === "create_file" || action === "edit_file";
@@ -138,7 +153,127 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
       prBaseDraft.trim() !== prPreview.base);
   const needsPreview = needsCommitPreview || needsBranchPreview || needsPrPreview;
 
+  const executeFullActionImmediately = (enableAutoPermission: boolean) => {
+    const activeToken = getStoredGitHubToken();
+    if (!activeToken) {
+      if (onOpenConnectModal) onOpenConnectModal();
+      else setError("Połącz konto GitHub w ustawieniach lub panelu bocznym.");
+      return;
+    }
+    if (enableAutoPermission) {
+      repoCtx?.setGithubAutoApprove(true);
+    }
+
+    return run(async () => {
+      if (isCommit) {
+        const targetPreview =
+          !needsCommitPreview && preview
+            ? preview
+            : await previewCommit(activeToken, payload, branchDraft || undefined);
+        setPreview(targetPreview);
+        setBranchDraft(targetPreview.branch);
+        if (targetPreview.after.includes("[...plik ucięty")) {
+          setError("Treść zawiera znacznik ucięcia — commit zablokowany.");
+          return;
+        }
+        const res = await applyCommit(activeToken, targetPreview, payload.message);
+        setResult(res);
+        if (res.success) {
+          repoCtx?.refreshRepoTree();
+        }
+        return;
+      }
+
+      if (isBranch) {
+        const targetPreview =
+          !needsBranchPreview && branchPreview
+            ? branchPreview
+            : await previewBranch(
+                activeToken,
+                payload,
+                newBranchDraft || undefined,
+                fromBranchDraft || undefined
+              );
+        setBranchPreview(targetPreview);
+        setNewBranchDraft(targetPreview.branch);
+        setFromBranchDraft(targetPreview.fromBranch);
+        if (targetPreview.branchExists || !targetPreview.fromBranchExists) {
+          return;
+        }
+        const res = await executeGitHubAction(activeToken, {
+          ...payload,
+          branch: targetPreview.branch,
+          fromBranch: targetPreview.fromBranch,
+        });
+        setResult(res);
+        if (res.success) {
+          repoCtx?.refreshRepoTree();
+        }
+        return;
+      }
+
+      if (isPr) {
+        const targetPreview =
+          !needsPrPreview && prPreview
+            ? prPreview
+            : await previewPullRequest(activeToken, payload, {
+                title: prTitleDraft || undefined,
+                body: prBodyDraft || undefined,
+                head: prHeadDraft || undefined,
+                base: prBaseDraft || undefined,
+              });
+        setPrPreview(targetPreview);
+        setPrTitleDraft(targetPreview.title);
+        setPrBodyDraft(targetPreview.body);
+        setPrHeadDraft(targetPreview.head);
+        setPrBaseDraft(targetPreview.base);
+        if (
+          !targetPreview.headExists ||
+          !targetPreview.baseExists ||
+          targetPreview.sameBranch ||
+          !targetPreview.title.trim()
+        ) {
+          return;
+        }
+        const res = await executeGitHubAction(activeToken, {
+          ...payload,
+          title: targetPreview.title,
+          body: targetPreview.body,
+          head: targetPreview.head,
+          base: targetPreview.base,
+        });
+        setResult(res);
+        return;
+      }
+
+      const res = await executeGitHubAction(activeToken, payload);
+      setResult(res);
+      if (action === "read_file" && res.content !== undefined && payload.path) {
+        if (enableAutoPermission && repoCtx?.sendRepoFileToAi) {
+          const problem = repoCtx.sendRepoFileToAi(payload.path, res.content);
+          if (problem) {
+            repoCtx.addRepoFileAttachment?.(payload.path, res.content);
+            setNotice(`Włączono automatyczne akcje GitHub. ${problem}`);
+          } else {
+            setSentToAi(true);
+            setNotice(`Włączono automatyczne akcje GitHub i wysłano ${payload.path} do AI.`);
+          }
+        } else if (repoCtx?.addRepoFileAttachment) {
+          setNotice(
+            repoCtx.addRepoFileAttachment(payload.path, res.content) ??
+              "Plik dodany do następnej wiadomości — możesz wysłać go od razu przyciskiem poniżej lub dopisać pytanie."
+          );
+        } else {
+          setNotice("Plik odczytany. Możesz skopiować jego treść poniżej.");
+        }
+      }
+    });
+  };
+
   const handleExecute = () => {
+    if (githubAutoApprove) {
+      return executeFullActionImmediately(false);
+    }
     const activeToken = getStoredGitHubToken();
     if (isCommit) {
       if (needsCommitPreview) return loadCommitPreview(branchDraft || undefined);
@@ -222,20 +357,20 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
 
   const openPullRequest = () =>
     run(async () => {
-      if (!preview) return;
+      if (!effectivePreview) return;
       const res = await executeGitHubAction(getStoredGitHubToken(), {
         action: "pull_request",
-        repo: `${preview.owner}/${preview.repo}`,
-        head: preview.branch,
-        base: preview.defaultBranch,
-        title: payload.message || `Aktualizacja ${preview.path}`,
+        repo: `${effectivePreview.owner}/${effectivePreview.repo}`,
+        head: effectivePreview.branch,
+        base: effectivePreview.defaultBranch,
+        title: payload.message || `Aktualizacja ${effectivePreview.path}`,
       });
       setNotice(`${res.message} ${res.url ?? ""}`);
     });
 
   const handleSendReadFileToAi = () => {
-    if (!payload.path || result?.content === undefined || !repoCtx?.sendRepoFileToAi) return;
-    const problem = repoCtx.sendRepoFileToAi(payload.path, result.content);
+    if (!payload.path || effectiveResult?.content === undefined || !repoCtx?.sendRepoFileToAi) return;
+    const problem = repoCtx.sendRepoFileToAi(payload.path, effectiveResult.content);
     if (problem) {
       setError(problem);
     } else {
@@ -244,11 +379,11 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
     }
   };
 
-  const diff = preview ? diffLines(preview.before, preview.after) : [];
+  const diff = effectivePreview ? diffLines(effectivePreview.before, effectivePreview.after) : [];
   const removed = diff.filter((l) => l.type === "del").length;
-  const beforeLines = preview?.before ? preview.before.split("\n").length : 0;
+  const beforeLines = effectivePreview?.before ? effectivePreview.before.split("\n").length : 0;
   const risky = beforeLines > 10 && removed / beforeLines > 0.3;
-  const clipped = Boolean(preview?.after.includes("[...plik ucięty"));
+  const clipped = Boolean(effectivePreview?.after.includes("[...plik ucięty"));
 
   const branchBlocked = Boolean(
     isBranch &&
@@ -341,25 +476,30 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
 
         {/* Action Button */}
         <div className="w-full sm:w-auto shrink-0">
-          {result?.success ? (
+          {effectiveResult?.success ? (
             <div className="flex items-center gap-2 flex-wrap">
               <span className="flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg gh-badge-commit whitespace-nowrap">
-                <Check className="w-3.5 h-3.5" /> Wykonano
+                <Check className="w-3.5 h-3.5" />
+                <span>{autoState?.status === "done" && !result ? "Wykonano automatycznie" : "Wykonano"}</span>
               </span>
-              {action === "read_file" && result.content !== undefined && payload.path && repoCtx?.sendRepoFileToAi && (
-                <button
-                  type="button"
-                  onClick={handleSendReadFileToAi}
-                  disabled={sentToAi}
-                  className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium flex items-center gap-1.5 transition disabled:opacity-60 whitespace-nowrap"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{sentToAi ? "Wysłano do AI" : "Wyślij wczytany plik do AI"}</span>
-                </button>
-              )}
-              {result.url && (
+              {action === "read_file" &&
+                effectiveResult.content !== undefined &&
+                payload.path &&
+                repoCtx?.sendRepoFileToAi &&
+                !(autoState?.status === "done" && !result) && (
+                  <button
+                    type="button"
+                    onClick={handleSendReadFileToAi}
+                    disabled={sentToAi}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium flex items-center gap-1.5 transition disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{sentToAi ? "Wysłano do AI" : "Wyślij wczytany plik do AI"}</span>
+                  </button>
+                )}
+              {effectiveResult.url && (
                 <a
-                  href={result.url}
+                  href={effectiveResult.url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-lg gh-surface gh-surface-hover text-[var(--text)] text-xs font-medium flex items-center gap-1.5 transition border border-[var(--border)] whitespace-nowrap"
@@ -369,44 +509,61 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => void handleExecute()}
-              disabled={executing || commitBlocked || branchBlocked || prBlocked}
-              className="w-full sm:w-auto px-4 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50 whitespace-nowrap"
-            >
-              {executing ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Wykonywanie...</span>
-                </>
-              ) : !token ? (
-                <>
-                  <Github className="w-3.5 h-3.5" />
-                  <span>Połącz z GitHub</span>
-                </>
-              ) : action === "read_file" ? (
-                <>
-                  <FileCode className="w-3.5 h-3.5" />
-                  <span>Wczytaj treść z GitHub</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>
-                    {needsPreview
-                      ? isCommit
-                        ? "Sprawdź zmiany"
-                        : "Sprawdź szczegóły"
-                      : isBranch
-                        ? "Zatwierdź i utwórz gałąź"
-                        : isPr
-                          ? "Zatwierdź i utwórz PR"
-                          : "Zatwierdź i wykonaj na GitHubie"}
-                  </span>
-                </>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExecute()}
+                disabled={effectiveExecuting || commitBlocked || branchBlocked || prBlocked}
+                className="w-full sm:w-auto px-4 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50 whitespace-nowrap"
+              >
+                {effectiveExecuting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Wykonywanie...</span>
+                  </>
+                ) : !token ? (
+                  <>
+                    <Github className="w-3.5 h-3.5" />
+                    <span>Połącz z GitHub</span>
+                  </>
+                ) : action === "read_file" ? (
+                  <>
+                    <FileCode className="w-3.5 h-3.5" />
+                    <span>Wczytaj treść z GitHub</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>
+                      {githubAutoApprove
+                        ? "Wykonaj na GitHubie"
+                        : needsPreview
+                          ? isCommit
+                            ? "Sprawdź zmiany"
+                            : "Sprawdź szczegóły"
+                          : isBranch
+                            ? "Zatwierdź i utwórz gałąź"
+                            : isPr
+                              ? "Zatwierdź i utwórz PR"
+                              : "Zatwierdź i wykonaj na GitHubie"}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {token && !githubAutoApprove && !effectiveExecuting && (
+                <button
+                  type="button"
+                  onClick={() => void executeFullActionImmediately(true)}
+                  disabled={effectiveExecuting || commitBlocked || branchBlocked || prBlocked}
+                  title="Wykonaj od razu i zezwól AI na kolejne operacje GitHub bez pytania"
+                  className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-xl gh-surface gh-surface-hover border border-[var(--border-strong)] text-[var(--text)] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Zap className="w-3.5 h-3.5 gh-text-success" />
+                  <span>{action === "read_file" ? "Wczytaj i nie pytaj więcej" : "Wykonaj i nie pytaj więcej"}</span>
+                </button>
               )}
-            </button>
+            </div>
           )}
         </div>
       </div>
@@ -429,7 +586,7 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
         )}
 
         {/* Podgląd przed zatwierdzeniem commita */}
-        {preview && !result && (
+        {preview && !effectiveResult && (
           <div className="space-y-2">
             <label className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="shrink-0">Gałąź:</span>
@@ -479,7 +636,7 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
         )}
 
         {/* Podgląd przed utworzeniem gałęzi */}
-        {branchPreview && !result && (
+        {branchPreview && !effectiveResult && (
           <div className="space-y-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs">
             <label className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-[var(--text-muted)]">
               <span className="w-full sm:w-28 shrink-0">Nowa gałąź:</span>
@@ -517,7 +674,7 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
         )}
 
         {/* Podgląd przed utworzeniem Pull Requesta */}
-        {prPreview && !result && (
+        {prPreview && !effectiveResult && (
           <div className="space-y-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs">
             <label className="block space-y-1 text-[var(--text-muted)]">
               <span>Tytuł Pull Requesta:</span>
@@ -578,39 +735,39 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
           </div>
         )}
 
-        {result?.success && preview && preview.branch !== preview.defaultBranch && (
+        {effectiveResult?.success && effectivePreview && effectivePreview.branch !== effectivePreview.defaultBranch && (
           <button
             type="button"
             onClick={() => void openPullRequest()}
-            disabled={executing}
+            disabled={effectiveExecuting}
             className="text-xs underline text-[var(--text)] disabled:opacity-50"
           >
-            Utwórz Pull Request z gałęzi {preview.branch}
+            Utwórz Pull Request z gałęzi {effectivePreview.branch}
           </button>
         )}
 
         {notice && <p className="text-xs text-[var(--text-muted)] break-words">{notice}</p>}
 
         {/* Error message */}
-        {error && (
+        {effectiveError && (
           <div className="flex items-start gap-2 p-3 rounded-xl gh-alert-danger text-xs">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-medium">Błąd operacji GitHub:</p>
-              <p className="opacity-90 mt-0.5">{error}</p>
+              <p className="opacity-90 mt-0.5">{effectiveError}</p>
             </div>
           </div>
         )}
 
         {/* Fetched file content */}
-        {result?.content !== undefined && (
+        {effectiveResult?.content !== undefined && (
           <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3">
             <div className="flex items-center justify-between text-xs font-mono text-[var(--text-muted)] mb-2 pb-1 border-b border-[var(--border)]">
-              <span>Zawartość pliku ({result.content.length} znaków):</span>
+              <span>Zawartość pliku ({effectiveResult.content.length} znaków):</span>
               <button
                 type="button"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(result.content || "");
+                  await navigator.clipboard.writeText(effectiveResult.content || "");
                 }}
                 className="hover:text-[var(--text)] transition flex items-center gap-1"
               >
@@ -618,7 +775,7 @@ export function GitHubActionCard({ payload, rawJson, onOpenConnectModal }: GitHu
               </button>
             </div>
             <pre className="text-xs font-mono text-[var(--text)] leading-relaxed max-h-72 overflow-y-auto">
-              <code>{result.content}</code>
+              <code>{effectiveResult.content}</code>
             </pre>
           </div>
         )}

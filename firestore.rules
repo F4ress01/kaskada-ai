@@ -55,10 +55,10 @@ service cloud.firestore {
         data.ownerId == request.auth.uid &&
         data.ownerId == userId &&
         data.email is string &&
-        data.email.size() <= 200 &&
+        data.email.size() <= 800 &&
         data.displayName is string &&
-        data.displayName.size() <= 120 &&
-        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 24000)) &&
+        data.displayName.size() <= 600 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 36000)) &&
         data.theme is string &&
         (data.theme == 'dark' || data.theme == 'light') &&
         data.switchMode is string &&
@@ -66,7 +66,7 @@ service cloud.firestore {
         data.selectedModelId is string &&
         data.selectedModelId.size() <= 160 &&
         data.systemPrompt is string &&
-        data.systemPrompt.size() <= 8000 &&
+        data.systemPrompt.size() <= 36000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -86,13 +86,13 @@ service cloud.firestore {
         isValidId(data.ownerId) &&
         data.ownerId == request.auth.uid &&
         data.ownerId == userId &&
-        data.openai is string && data.openai.size() <= 512 &&
-        data.anthropic is string && data.anthropic.size() <= 512 &&
-        data.gemini is string && data.gemini.size() <= 512 &&
-        data.groq is string && data.groq.size() <= 512 &&
-        data.openrouter is string && data.openrouter.size() <= 512 &&
-        data.nvidia is string && data.nvidia.size() <= 512 &&
-        data.mistral is string && data.mistral.size() <= 512 &&
+        data.openai is string && data.openai.size() <= 1024 &&
+        data.anthropic is string && data.anthropic.size() <= 1024 &&
+        data.gemini is string && data.gemini.size() <= 1024 &&
+        data.groq is string && data.groq.size() <= 1024 &&
+        data.openrouter is string && data.openrouter.size() <= 1024 &&
+        data.nvidia is string && data.nvidia.size() <= 1024 &&
+        data.mistral is string && data.mistral.size() <= 1024 &&
         data.ollamaEnabled is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -107,7 +107,7 @@ service cloud.firestore {
         data.ownerId == userId &&
         data.name is string &&
         data.name.size() >= 1 &&
-        data.name.size() <= 80 &&
+        data.name.size() <= 512 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -121,10 +121,10 @@ service cloud.firestore {
         data.ownerId == userId &&
         data.title is string &&
         data.title.size() >= 1 &&
-        data.title.size() <= 100 &&
+        data.title.size() <= 512 &&
         data.prompt is string &&
         data.prompt.size() >= 1 &&
-        data.prompt.size() <= 8000 &&
+        data.prompt.size() <= 36000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -142,7 +142,7 @@ service cloud.firestore {
         data.ownerId == userId &&
         data.title is string &&
         data.title.size() >= 1 &&
-        data.title.size() <= 200 &&
+        data.title.size() <= 1200 &&
         data.groupId is string &&
         data.groupId.size() <= 128 &&
         data.groupId.matches('^[a-zA-Z0-9_\\-]*$') &&
@@ -174,11 +174,11 @@ service cloud.firestore {
             attachments[0].keys().hasAll(['id', 'name', 'mimeType', 'kind', 'size']) &&
             attachments[0].keys().hasOnly(['id', 'name', 'mimeType', 'kind', 'size', 'textContent']) &&
             attachments[0].id is string && attachments[0].id.size() <= 128 &&
-            attachments[0].name is string && attachments[0].name.size() <= 200 &&
+            attachments[0].name is string && attachments[0].name.size() <= 1200 &&
             attachments[0].mimeType is string && attachments[0].mimeType.size() <= 120 &&
             attachments[0].kind is string && (attachments[0].kind == 'image' || attachments[0].kind == 'text') &&
             attachments[0].size is number && attachments[0].size >= 0 &&
-            (!('textContent' in attachments[0]) || (attachments[0].textContent is string && attachments[0].textContent.size() <= 16000))
+            (!('textContent' in attachments[0]) || (attachments[0].textContent is string && attachments[0].textContent.size() <= 64000))
           )
         );
     }
@@ -196,8 +196,8 @@ service cloud.firestore {
             comparisons[0].modelId is string && comparisons[0].modelId.size() <= 160 &&
             comparisons[0].modelName is string && comparisons[0].modelName.size() <= 160 &&
             comparisons[0].provider is string && comparisons[0].provider.size() <= 40 &&
-            comparisons[0].content is string && comparisons[0].content.size() <= 100000 &&
-            (!('error' in comparisons[0]) || (comparisons[0].error is string && comparisons[0].error.size() <= 1000)) &&
+            comparisons[0].content is string && comparisons[0].content.size() <= 200000 &&
+            (!('error' in comparisons[0]) || (comparisons[0].error is string && comparisons[0].error.size() <= 4096)) &&
             (!('meta' in comparisons[0]) || isValidMessageMeta(comparisons[0].meta))
           )
         );
@@ -225,7 +225,7 @@ service cloud.firestore {
         data.kind is string &&
         (data.kind == 'user' || data.kind == 'assistant' || data.kind == 'assistant-compare' || data.kind == 'system-switch' || data.kind == 'system-error') &&
         data.content is string &&
-        data.content.size() <= 100000 &&
+        data.content.size() <= 200000 &&
         (!('meta' in data) || isValidMessageMeta(data.meta)) &&
         (!('attachments' in data) || isValidMessageAttachments(data.attachments)) &&
         (!('comparisons' in data) || isValidMessageComparisons(data.comparisons)) &&
@@ -257,6 +257,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoUrl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoUrl', 'systemPrompt', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'switchMode', 'selectedModelId', 'systemPrompt', 'email', 'displayName', 'photoUrl', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isVerifiedOwner(userId);

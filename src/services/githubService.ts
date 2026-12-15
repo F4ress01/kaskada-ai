@@ -1,3 +1,5 @@
+import { openLocal, sealLocal } from "../utils/crypto";
+
 export interface GitHubRepo {
   id: number;
   name: string;
@@ -70,7 +72,9 @@ export function getSavedGitHubAccounts(): SavedGitHubAccount[] {
   try {
     const raw = localStorage.getItem(GITHUB_ACCOUNTS_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
+    const decrypted = openLocal(raw, GITHUB_ACCOUNTS_KEY);
+    if (!decrypted) return [];
+    const parsed = JSON.parse(decrypted) as unknown;
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (item): item is SavedGitHubAccount =>
@@ -102,7 +106,7 @@ export function saveGitHubAccount(account: SavedGitHubAccount): SavedGitHubAccou
     },
     ...existing,
   ].slice(0, 10);
-  localStorage.setItem(GITHUB_ACCOUNTS_KEY, JSON.stringify(next));
+  localStorage.setItem(GITHUB_ACCOUNTS_KEY, sealLocal(JSON.stringify(next), GITHUB_ACCOUNTS_KEY));
   return next;
 }
 
@@ -112,7 +116,7 @@ export function removeSavedGitHubAccount(login: string): SavedGitHubAccount[] {
   const existing = getSavedGitHubAccounts();
   const removed = existing.find((a) => a.login.toLowerCase() === target);
   const next = existing.filter((a) => a.login.toLowerCase() !== target);
-  localStorage.setItem(GITHUB_ACCOUNTS_KEY, JSON.stringify(next));
+  localStorage.setItem(GITHUB_ACCOUNTS_KEY, sealLocal(JSON.stringify(next), GITHUB_ACCOUNTS_KEY));
   if (removed && getStoredGitHubToken() === removed.token) {
     setStoredGitHubToken(next[0]?.token ?? "");
   }
@@ -193,15 +197,16 @@ async function branchExists(token: string, owner: string, repo: string, branch: 
 
 export function getStoredGitHubToken(): string {
   if (typeof localStorage === "undefined") return "";
-  return localStorage.getItem(GITHUB_TOKEN_KEY) || "";
+  const raw = localStorage.getItem(GITHUB_TOKEN_KEY);
+  return raw ? openLocal(raw, GITHUB_TOKEN_KEY) : "";
 }
 
 export function setStoredGitHubToken(token: string): void {
   if (typeof localStorage === "undefined") return;
   const clean = token.trim();
-  const prev = localStorage.getItem(GITHUB_TOKEN_KEY) || "";
+  const prev = getStoredGitHubToken();
   if (clean) {
-    localStorage.setItem(GITHUB_TOKEN_KEY, clean);
+    localStorage.setItem(GITHUB_TOKEN_KEY, sealLocal(clean, GITHUB_TOKEN_KEY));
   } else {
     localStorage.removeItem(GITHUB_TOKEN_KEY);
   }

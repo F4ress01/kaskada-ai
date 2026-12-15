@@ -1,22 +1,23 @@
 import { getApps, initializeApp } from "firebase/app";
 import {
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
   GithubAuthProvider,
   GoogleAuthProvider,
+  initializeAuth,
   inMemoryPersistence,
-  linkWithPopup,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   updateProfile,
   verifyBeforeUpdateEmail,
+  type Auth,
 } from "firebase/auth";
 export { GithubAuthProvider };
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
@@ -27,11 +28,21 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 const GITHUB_HELPER_APP_NAME = "github-oauth-switcher";
+let helperAuthInstance: Auth | null = null;
 
-function getGithubOAuthHelperAuth() {
+function getGithubOAuthHelperAuth(): Auth {
+  if (helperAuthInstance) return helperAuthInstance;
   const existing = getApps().find((a) => a.name === GITHUB_HELPER_APP_NAME);
-  const helperApp = existing ?? initializeApp(firebaseConfig, GITHUB_HELPER_APP_NAME);
-  return getAuth(helperApp);
+  if (existing) {
+    helperAuthInstance = getAuth(existing);
+    return helperAuthInstance;
+  }
+  const helperApp = initializeApp(firebaseConfig, GITHUB_HELPER_APP_NAME);
+  helperAuthInstance = initializeAuth(helperApp, {
+    persistence: inMemoryPersistence,
+    popupRedirectResolver: browserPopupRedirectResolver,
+  });
+  return helperAuthInstance;
 }
 
 const googleProvider = new GoogleAuthProvider();
@@ -55,8 +66,14 @@ export function formatFirebaseAuthError(err: unknown): string {
     case "auth/popup-closed-by-user":
     case "auth/cancelled-popup-request":
       return "Okno logowania zostało zamknięte przed zakończeniem.";
+    case "auth/popup-blocked":
+      return "Przeglądarka zablokowała wyskakujące okno logowania. Zezwól na wyskakujące okna dla tej strony i spróbuj ponownie.";
     case "auth/account-exists-with-different-credential":
       return "Konto z tym adresem e-mail jest już powiązane z inną metodą logowania (np. Google). Zaloguj się przez pierwotnego dostawcę.";
+    case "auth/user-mismatch":
+      return "Wybrane konto nie zgadza się z aktualnie zalogowanym kontem w aplikacji. Wybierz właściwe konto lub użyj innego konta GitHub.";
+    case "auth/credential-already-in-use":
+      return "To konto zewnętrzne jest już powiązane z innym profilem użytkownika.";
     case "auth/invalid-credential":
     case "auth/wrong-password":
     case "auth/user-not-found":
@@ -91,48 +108,50 @@ export async function signInWithGithubPopup(forceSwitch = false) {
   return signInWithPopup(auth, freshProvider);
 }
 
+export function extractGithubTokenFromAuthError(err: unknown): string | null {
+  const fromCred = GithubAuthProvider.credentialFromError(err as never)?.accessToken;
+  if (fromCred) return fromCred;
+  const custom = err as {
+    customData?: { _tokenResponse?: { oauthAccessToken?: unknown } };
+  };
+  const raw = custom?.customData?._tokenResponse?.oauthAccessToken;
+  return typeof raw === "string" && raw ? raw : null;
+}
+
 /**
- * Token OAuth z zakresem "repo" (commity, gałęzie, PR). Nie przełącza zalogowanego konta:
- * dołącza GitHub do bieżącego użytkownika albo pobiera token wybranego konta GitHub.
+ * Token OAuth z zakresem "repo" (commity, gałęzie, PR).
+ * Gdy użytkownik jest już zalogowany w Firebase, używa izolowanej sesji pomocniczej (in-memory),
+ * dzięki czemu nie przełącza konta w Kaskadzie i nie powoduje błędu auth/user-mismatch.
  */
-export async function getGithubRepoToken(options?: {
+export async function getGithubRepoToken(_options?: {
   switchAccount?: boolean;
 }): Promise<string | null> {
   const provider = new GithubAuthProvider();
   provider.addScope("repo");
   provider.setCustomParameters({ allow_signup: "true", prompt: "consent" });
   const user = auth.currentUser;
-
-  if (user && options?.switchAccount) {
-    const helperAuth = getGithubOAuthHelperAuth();
-    await setPersistence(helperAuth, inMemoryPersistence).catch(() => {});
-    try {
-      const result = await signInWithPopup(helperAuth, provider);
-      return GithubAuthProvider.credentialFromResult(result)?.accessToken ?? null;
-    } finally {
-      await signOut(helperAuth).catch(() => {});
-    }
-  }
+  const targetAuth = user ? getGithubOAuthHelperAuth() : auth;
 
   try {
-    const result = !user
-      ? await signInWithPopup(auth, provider)
-      : user.providerData.some((p) => p.providerId === "github.com")
-        ? await reauthenticateWithPopup(user, provider)
-        : await linkWithPopup(user, provider);
+    const result = await signInWithPopup(targetAuth, provider);
     return GithubAuthProvider.credentialFromResult(result)?.accessToken ?? null;
   } catch (err) {
-    // Konto GitHub należy do innego użytkownika albo jest już powiązane — token OAuth i tak bywa ważny.
     const code = (err as { code?: string }).code;
     if (
+      code === "auth/account-exists-with-different-credential" ||
       code === "auth/credential-already-in-use" ||
       code === "auth/user-mismatch" ||
-      code === "auth/provider-already-linked"
+      code === "auth/provider-already-linked" ||
+      code === "auth/email-already-in-use"
     ) {
-      const token = GithubAuthProvider.credentialFromError(err as never)?.accessToken;
+      const token = extractGithubTokenFromAuthError(err);
       if (token) return token;
     }
     throw err;
+  } finally {
+    if (user) {
+      await signOut(targetAuth).catch(() => {});
+    }
   }
 }
 
@@ -233,7 +252,9 @@ async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+if (typeof window !== "undefined") {
+  void testConnection();
+}
 
 export enum OperationType {
   CREATE = "create",

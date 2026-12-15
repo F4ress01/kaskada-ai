@@ -57,11 +57,12 @@ export { tryParseGitHubAction };
 interface CodeBlockProps {
   lang: string;
   code: string;
+  messageId?: string;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenGithubModal?: () => void;
 }
 
-function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockProps) {
+function CodeBlock({ lang, code, messageId, onOpenArtifact, onOpenGithubModal }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<string | null>(null);
@@ -72,6 +73,7 @@ function CodeBlock({ lang, code, onOpenArtifact, onOpenGithubModal }: CodeBlockP
       <GitHubActionCard
         payload={githubAction}
         rawJson={code}
+        messageId={messageId}
         onOpenConnectModal={onOpenGithubModal}
       />
     );
@@ -445,10 +447,12 @@ function renderMarkdownTextBlock(text: string, keyPrefix: string): React.ReactNo
 
 export function MarkdownContent({
   content,
+  messageId,
   onOpenArtifact,
   onOpenGithubModal,
 }: {
   content: string;
+  messageId?: string;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenGithubModal?: () => void;
 }) {
@@ -473,6 +477,7 @@ export function MarkdownContent({
               key={index}
               lang={lang}
               code={code}
+              messageId={messageId}
               onOpenArtifact={onOpenArtifact}
               onOpenGithubModal={onOpenGithubModal}
             />
@@ -502,7 +507,11 @@ export function MarkdownContent({
       })}
 
       {batchWrites.length >= 2 && (
-        <GitHubBatchBar items={batchWrites} onOpenConnectModal={onOpenGithubModal} />
+        <GitHubBatchBar
+          items={batchWrites}
+          messageId={messageId}
+          onOpenConnectModal={onOpenGithubModal}
+        />
       )}
     </div>
   );

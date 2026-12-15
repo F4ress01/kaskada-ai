@@ -16,7 +16,7 @@
 6. **Immutable CreatedAt Tampering**: `update` na `/users/u1/groups/g1` zmieniający `createdAt`. -> `PERMISSION_DENIED`.
 7. **Forged Timestamp**: `create` na `/users/u1/presets/p1` z `createdAt` z klienta zamiast `request.time`. -> `PERMISSION_DENIED`.
 8. **ID Poisoning (Denial of Wallet)**: `create` na `/users/u1/threads/<150-znakowe-id-ze-spacjami>` z nieprawidłowym ID. -> `PERMISSION_DENIED` (`isValidId`).
-9. **Oversized API Key Payload**: `update` na `/users/u1/secrets/apiKeys` z `openai` dłuższym niż 512 znaków. -> `PERMISSION_DENIED`.
+9. **Oversized API Key Payload**: `update` na `/users/u1/secrets/apiKeys` z `openai` dłuższym niż 1024 znaków. -> `PERMISSION_DENIED`.
 10. **Array Element Type Poisoning**: `create` na `/users/u1/threads/t1/messages/m1` z `attachments: ["invalid-string"]`. -> `PERMISSION_DENIED`.
 11. **Array Bounds Overflow**: `create` na `/users/u1/threads/t1/messages/m1` z 7 załącznikami (`attachments.size() == 7`). -> `PERMISSION_DENIED`.
 12. **Cross-User PII / Secret Read**: `get` lub `list` na `/users/u1/secrets/apiKeys` lub `/users/u1` wykonany przez `u2`. -> `PERMISSION_DENIED`.

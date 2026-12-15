@@ -1086,6 +1086,12 @@ a:focus-visible {
   border-color: var(--accent);
 }
 
+.composer-repo-attach-btn.is-lit {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .composer-repo-clear-btn {
   background: transparent;
   border: none;

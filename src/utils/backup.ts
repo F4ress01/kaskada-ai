@@ -1,3 +1,10 @@
+import {
+  DEVICE_KEY_STORAGE_NAME,
+  openLocal,
+  sealLocal,
+  SENSITIVE_LOCAL_KEYS,
+} from "./crypto";
+
 /** Kopia zapasowa danych aplikacji z localStorage (rozmowy, grupy, modele, ustawienia). */
 const OWNED_KEY = /^(cascade|kaskada)_/;
 const SECRET_KEYS = new Set([
@@ -5,7 +12,7 @@ const SECRET_KEYS = new Set([
   "kaskada_github_token",
   "kaskada_github_accounts_v1",
 ]);
-const NEVER_EXPORT = new Set(["cascade_data_owner_v1"]);
+const NEVER_EXPORT = new Set(["cascade_data_owner_v1", DEVICE_KEY_STORAGE_NAME]);
 const FORMAT = "kaskada-backup";
 
 export interface BackupFile {
@@ -22,7 +29,9 @@ export function createBackup(storage: Storage, includeSecrets: boolean, now = ne
     if (!OWNED_KEY.test(key) || NEVER_EXPORT.has(key)) continue;
     if (!includeSecrets && SECRET_KEYS.has(key)) continue;
     const value = storage.getItem(key);
-    if (value !== null) data[key] = value;
+    if (value !== null) {
+      data[key] = SENSITIVE_LOCAL_KEYS.has(key) ? openLocal(value, key, storage) : value;
+    }
   }
   return { format: FORMAT, version: 1, exportedAt: now.toISOString(), includesSecrets: includeSecrets, data };
 }
@@ -45,11 +54,12 @@ export function parseBackup(text: string): BackupFile {
   return { ...(file as BackupFile), data };
 }
 
-/** Zapisuje dane z kopii; istniejące klucze tego samego rodzaju zostają nadpisane, a niewymienione — zachowane. */
+/** Zapisuje dane z kopii; wrażliwe wpisy szyfruje kluczem urządzenia. */
 export function restoreBackup(storage: Storage, backup: BackupFile): number {
   let count = 0;
   for (const [key, value] of Object.entries(backup.data)) {
-    storage.setItem(key, value);
+    const stored = SENSITIVE_LOCAL_KEYS.has(key) ? sealLocal(value, key, storage) : value;
+    storage.setItem(key, stored);
     count++;
   }
   return count;

@@ -29,9 +29,21 @@ export function tryParseGitHubAction(lang: string, code: string): GitHubActionPa
   return null;
 }
 
+export interface ParsedGitHubActionBlock {
+  index: number;
+  rawJson: string;
+  payload: GitHubActionPayload;
+}
+
 export interface BatchGitHubWriteItem {
   id: string;
+  rawJson: string;
   payload: GitHubActionPayload;
+}
+
+export function buildGitHubActionKey(messageId: string | undefined, rawJson: string): string {
+  const trimmed = rawJson.trim();
+  return messageId ? `${messageId}::${trimmed}` : trimmed;
 }
 
 export function isGitHubWritePayload(payload: GitHubActionPayload): boolean {
@@ -43,15 +55,32 @@ export function isGitHubWritePayload(payload: GitHubActionPayload): boolean {
   );
 }
 
+export function extractGitHubActions(markdown: string): ParsedGitHubActionBlock[] {
+  const blocks = markdown.split(/(```[\s\S]*?```)/g);
+  const actions: ParsedGitHubActionBlock[] = [];
+  blocks.forEach((block, index) => {
+    if (!block.startsWith("```") || !block.endsWith("```")) return;
+    const raw = block.slice(3, -3);
+    const match = raw.match(/^([a-zA-Z0-9_+-]+)\n([\s\S]*)$/);
+    const lang = match ? match[1] : "kod";
+    const code = (match ? match[2] : raw).trim();
+    const parsed = tryParseGitHubAction(lang, code);
+    if (parsed) {
+      actions.push({ index, rawJson: code, payload: parsed });
+    }
+  });
+  return actions;
+}
+
 export function extractBatchGitHubWrites(markdown: string): BatchGitHubWriteItem[] {
-  const matches = [...markdown.matchAll(/```([a-zA-Z0-9_+-]+)\n([\s\S]*?)```/g)];
+  const parsed = extractGitHubActions(markdown);
   const items: BatchGitHubWriteItem[] = [];
-  matches.forEach((m, index) => {
-    const parsed = tryParseGitHubAction(m[1] || "", m[2] || "");
-    if (parsed && isGitHubWritePayload(parsed)) {
+  parsed.forEach((entry, idx) => {
+    if (isGitHubWritePayload(entry.payload)) {
       items.push({
-        id: `${parsed.repo}:${parsed.path}:${index}`,
-        payload: parsed,
+        id: `${entry.payload.repo}:${entry.payload.path}:${idx}`,
+        rawJson: entry.rawJson,
+        payload: entry.payload,
       });
     }
   });

@@ -10,6 +10,14 @@ import type {
   ThreadGroup,
 } from "../types";
 
+import {
+  DEVICE_KEY_STORAGE_NAME,
+  hashOwnerId,
+  isHashedOwnerId,
+  openLocal,
+  sealLocal,
+} from "./crypto";
+
 const KEYS_STORAGE = "cascade_ts_api_keys_v2";
 const MODELS_STORAGE = "cascade_ts_models_v3";
 const SYSTEM_PROMPT_STORAGE = "cascade_ts_system_prompt_v2";
@@ -19,6 +27,10 @@ const PRESETS_STORAGE = "cascade_ts_presets_v1";
 const SWITCH_MODE_STORAGE = "cascade_ts_switch_mode_v1";
 const SELECTED_MODEL_STORAGE = "cascade_ts_selected_model_v1";
 const COMPARE_MODELS_STORAGE = "cascade_ts_compare_models_v1";
+const PROFILE_NAME_STORAGE = "cascade_profile_name_v1";
+const PROFILE_PHOTO_STORAGE = "cascade_profile_photo_v1";
+const ACTIVE_GITHUB_REPO_STORAGE = "kaskada_active_github_repo";
+const GITHUB_AUTO_APPROVE_STORAGE = "kaskada_github_auto_approve_v1";
 
 export const BUILT_IN_PRESETS: SystemPromptPreset[] = [
   {
@@ -65,7 +77,9 @@ export function loadKeys(): ApiKeys {
   try {
     const raw = localStorage.getItem(KEYS_STORAGE);
     if (!raw) return empty;
-    const parsed = JSON.parse(raw) as Partial<ApiKeys>;
+    const decrypted = openLocal(raw, KEYS_STORAGE);
+    if (!decrypted) return empty;
+    const parsed = JSON.parse(decrypted) as Partial<ApiKeys>;
     return {
       openai: parsed.openai || "",
       anthropic: parsed.anthropic || "",
@@ -82,7 +96,7 @@ export function loadKeys(): ApiKeys {
 }
 
 export function saveKeys(keys: ApiKeys): void {
-  localStorage.setItem(KEYS_STORAGE, JSON.stringify(keys));
+  localStorage.setItem(KEYS_STORAGE, sealLocal(JSON.stringify(keys), KEYS_STORAGE));
 }
 
 export function hasAnyConfiguredProvider(keys: ApiKeys): boolean {
@@ -115,11 +129,71 @@ export function saveModels(models: ModelConfig[]): void {
 }
 
 export function loadSystemPrompt(): string {
-  return localStorage.getItem(SYSTEM_PROMPT_STORAGE) || "";
+  const raw = localStorage.getItem(SYSTEM_PROMPT_STORAGE);
+  return raw ? openLocal(raw, SYSTEM_PROMPT_STORAGE) : "";
 }
 
 export function saveSystemPrompt(prompt: string): void {
-  localStorage.setItem(SYSTEM_PROMPT_STORAGE, prompt);
+  if (!prompt) {
+    localStorage.removeItem(SYSTEM_PROMPT_STORAGE);
+    return;
+  }
+  localStorage.setItem(SYSTEM_PROMPT_STORAGE, sealLocal(prompt, SYSTEM_PROMPT_STORAGE));
+}
+
+export function loadProfileName(): string {
+  const raw = localStorage.getItem(PROFILE_NAME_STORAGE);
+  return (raw ? openLocal(raw, PROFILE_NAME_STORAGE) : "") || "Użytkownik";
+}
+
+export function saveProfileName(name: string): void {
+  localStorage.setItem(PROFILE_NAME_STORAGE, sealLocal(name, PROFILE_NAME_STORAGE));
+}
+
+export function loadProfilePhoto(): string {
+  const raw = localStorage.getItem(PROFILE_PHOTO_STORAGE);
+  return raw ? openLocal(raw, PROFILE_PHOTO_STORAGE) : "";
+}
+
+export function saveProfilePhoto(photoUrl: string): void {
+  try {
+    if (!photoUrl) {
+      localStorage.removeItem(PROFILE_PHOTO_STORAGE);
+      return;
+    }
+    localStorage.setItem(PROFILE_PHOTO_STORAGE, sealLocal(photoUrl, PROFILE_PHOTO_STORAGE));
+  } catch {
+    // ignore localStorage quota errors
+  }
+}
+
+export function loadActiveGithubRepo(): string {
+  if (typeof localStorage === "undefined") return "";
+  const raw = localStorage.getItem(ACTIVE_GITHUB_REPO_STORAGE);
+  return raw ? openLocal(raw, ACTIVE_GITHUB_REPO_STORAGE) : "";
+}
+
+export function saveActiveGithubRepo(repo: string): void {
+  if (typeof localStorage === "undefined") return;
+  if (!repo) {
+    localStorage.removeItem(ACTIVE_GITHUB_REPO_STORAGE);
+    return;
+  }
+  localStorage.setItem(ACTIVE_GITHUB_REPO_STORAGE, sealLocal(repo, ACTIVE_GITHUB_REPO_STORAGE));
+}
+
+export function loadGithubAutoApprove(): boolean {
+  if (typeof localStorage === "undefined") return false;
+  return localStorage.getItem(GITHUB_AUTO_APPROVE_STORAGE) === "1";
+}
+
+export function saveGithubAutoApprove(enabled: boolean): void {
+  if (typeof localStorage === "undefined") return;
+  if (enabled) {
+    localStorage.setItem(GITHUB_AUTO_APPROVE_STORAGE, "1");
+  } else {
+    localStorage.removeItem(GITHUB_AUTO_APPROVE_STORAGE);
+  }
 }
 
 const CLIPPED_MARK = "\n[...plik ucięty przy zapisie — nie nadpisuj go na podstawie tej kopii...]";
@@ -129,7 +203,7 @@ export function clampAttachmentText(text: string, maxLen: number): string {
 }
 
 const DATA_OWNER_STORAGE = "cascade_data_owner_v1";
-const KEEP_ON_CLEAR = new Set(["cascade_theme_v1", "kaskada_ui_v1"]);
+const KEEP_ON_CLEAR = new Set(["cascade_theme_v1", "kaskada_ui_v1", DEVICE_KEY_STORAGE_NAME]);
 
 /** Usuwa z przeglądarki wszystko, co należy do użytkownika (klucze, token, czaty). */
 export function clearUserData(): void {
@@ -140,10 +214,13 @@ export function clearUserData(): void {
 
 /** Zwraca true, gdy wyczyszczono dane poprzedniego konta (trzeba przeładować stronę). */
 export function claimLocalData(uid: string): boolean {
+  const hashedUid = hashOwnerId(uid);
   const owner = localStorage.getItem(DATA_OWNER_STORAGE);
-  const foreign = Boolean(owner && owner !== uid);
+  const matchesExisting =
+    !owner || (isHashedOwnerId(owner) ? owner === hashedUid : owner === uid);
+  const foreign = Boolean(owner && !matchesExisting);
   if (foreign) clearUserData();
-  localStorage.setItem(DATA_OWNER_STORAGE, uid);
+  localStorage.setItem(DATA_OWNER_STORAGE, hashedUid);
   return foreign;
 }
 
@@ -164,7 +241,9 @@ export function loadThreads(): ChatThread[] {
   try {
     const raw = localStorage.getItem(THREADS_STORAGE);
     if (raw) {
-      const parsed = JSON.parse(raw) as Array<Partial<ChatThread>>;
+      const decrypted = openLocal(raw, THREADS_STORAGE);
+      if (!decrypted) return [];
+      const parsed = JSON.parse(decrypted) as Array<Partial<ChatThread>>;
       return parsed.map((thread) => ({
         id: String(thread.id || ""),
         title: String(thread.title || "Rozmowa"),
@@ -206,7 +285,7 @@ export function saveThreads(threads: ChatThread[]): void {
       updatedAt: t.updatedAt,
       messages: sanitizeMessagesForLocalStorage(t.messages),
     }));
-    localStorage.setItem(THREADS_STORAGE, JSON.stringify(compact));
+    localStorage.setItem(THREADS_STORAGE, sealLocal(JSON.stringify(compact), THREADS_STORAGE));
   } catch {
     // Ignore localStorage quota overflow
   }
@@ -216,7 +295,9 @@ export function loadGroups(): ThreadGroup[] {
   try {
     const raw = localStorage.getItem(GROUPS_STORAGE);
     if (raw) {
-      const parsed = JSON.parse(raw) as ThreadGroup[];
+      const decrypted = openLocal(raw, GROUPS_STORAGE);
+      if (!decrypted) return [];
+      const parsed = JSON.parse(decrypted) as ThreadGroup[];
       return Array.isArray(parsed) ? parsed : [];
     }
   } catch {
@@ -226,14 +307,16 @@ export function loadGroups(): ThreadGroup[] {
 }
 
 export function saveGroups(groups: ThreadGroup[]): void {
-  localStorage.setItem(GROUPS_STORAGE, JSON.stringify(groups));
+  localStorage.setItem(GROUPS_STORAGE, sealLocal(JSON.stringify(groups), GROUPS_STORAGE));
 }
 
 export function loadCustomPresets(): SystemPromptPreset[] {
   try {
     const raw = localStorage.getItem(PRESETS_STORAGE);
     if (raw) {
-      const parsed = JSON.parse(raw) as SystemPromptPreset[];
+      const decrypted = openLocal(raw, PRESETS_STORAGE);
+      if (!decrypted) return [];
+      const parsed = JSON.parse(decrypted) as SystemPromptPreset[];
       return Array.isArray(parsed) ? parsed.filter((p) => !p.isBuiltIn) : [];
     }
   } catch {
@@ -243,9 +326,10 @@ export function loadCustomPresets(): SystemPromptPreset[] {
 }
 
 export function saveCustomPresets(presets: SystemPromptPreset[]): void {
+  const filtered = presets.filter((p) => !p.isBuiltIn);
   localStorage.setItem(
     PRESETS_STORAGE,
-    JSON.stringify(presets.filter((p) => !p.isBuiltIn))
+    sealLocal(JSON.stringify(filtered), PRESETS_STORAGE)
   );
 }
 

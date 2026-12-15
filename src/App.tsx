@@ -8,6 +8,7 @@ import { TopBar } from "./components/chat/TopBar";
 import { ChatStage } from "./components/chat/ChatStage";
 import { HomePage } from "./components/HomePage";
 import { Shell } from "./ui3/Shell";
+import { saveActiveGithubRepo } from "./utils/storage";
 import { useUiVersion } from "./utils/uiVersion";
 
 const AccountSettingsModal = lazy(() =>
@@ -54,6 +55,9 @@ export function App() {
     addRepoFileAttachment,
     refreshRepoTree,
     sendRepoFileToAi,
+    githubAutoApprove,
+    setGithubAutoApprove,
+    githubActionStates,
     handleGoogleSignIn,
     handleGithubSignIn,
     handleEmailSignIn,
@@ -73,8 +77,18 @@ export function App() {
       addRepoFileAttachment,
       refreshRepoTree,
       sendRepoFileToAi,
+      githubAutoApprove,
+      setGithubAutoApprove,
+      githubActionStates,
     }),
-    [addRepoFileAttachment, refreshRepoTree, sendRepoFileToAi]
+    [
+      addRepoFileAttachment,
+      refreshRepoTree,
+      sendRepoFileToAi,
+      githubAutoApprove,
+      setGithubAutoApprove,
+      githubActionStates,
+    ]
   );
 
   // Okna ładują się przy pierwszym otwarciu i zostają, żeby nie gubić ich stanu.
@@ -195,11 +209,11 @@ export function App() {
             activeRepo={selectedGithubRepo}
             onSelectActiveRepo={(repo) => {
               setSelectedGithubRepo(repo);
-              localStorage.setItem("kaskada_active_github_repo", repo);
+              saveActiveGithubRepo(repo);
             }}
             onSendFileToChat={(repo, filePath, fileContent) => {
               setSelectedGithubRepo(repo);
-              localStorage.setItem("kaskada_active_github_repo", repo);
+              saveActiveGithubRepo(repo);
               setViewMode("chat");
               setPrompt((prev) =>
                 prev
@@ -218,6 +232,8 @@ export function App() {
               setActiveArtifact(art);
             }}
             onRefreshRepoTree={refreshRepoTree}
+            githubAutoApprove={githubAutoApprove}
+            onToggleGithubAutoApprove={setGithubAutoApprove}
           />
         </Suspense>
       )}

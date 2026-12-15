@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type MutableRefObject, type SetStateAction } from "react";
+import type { GitHubAutoActionState } from "../components/RepoFileContext";
 import { extractLatestArtifact } from "../components/MarkdownContent";
 import type { AccountSettingsSection } from "../components/AccountSettingsModal";
 import { runCascade } from "../services/cascade";
 import { NETWORK_ERROR_STATUS } from "../services/directProviders";
 import { classifyProviderError, ProviderApiError } from "../services/errors";
 import { sanitizeFirestoreId } from "../services/firebaseSync";
-import { getStoredGitHubToken } from "../services/githubService";
+import {
+  applyCommit,
+  executeGitHubAction,
+  getStoredGitHubToken,
+  GitHubHttpError,
+  previewCommit,
+} from "../services/githubService";
 import { isAbortError, streamFromModel } from "../services/providers";
 import type {
   ApiHistoryItem,
@@ -22,8 +29,11 @@ import type {
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../utils/attachments";
 import { makeId } from "../utils/chat";
 import { calculateMessageCostUsd } from "../utils/cost";
+import { buildGitHubActionKey, extractGitHubActions, type ParsedGitHubActionBlock } from "../utils/githubActions";
 import { saveCompareModelIds } from "../utils/storage";
 import { addUsage, saveUsage, type UsageLedger } from "../utils/usage";
+
+const MAX_AUTO_GITHUB_ROUNDS = 5;
 
 interface UseChatExecutionOptions {
   isBusy: boolean;
@@ -62,6 +72,9 @@ interface UseChatExecutionOptions {
   setEditingDraft: Dispatch<SetStateAction<string>>;
   selectedGithubRepo: string;
   repoFilesList: string[];
+  githubAutoApprove: boolean;
+  refreshRepoTree: () => void;
+  setGithubActionState: (key: string, state: GitHubAutoActionState) => void;
   textareaRef: MutableRefObject<HTMLTextAreaElement | null>;
   setUsage: Dispatch<SetStateAction<UsageLedger>>;
   openAccountSettings: (section?: AccountSettingsSection) => void;
@@ -115,6 +128,9 @@ export function useChatExecution({
   setEditingDraft,
   selectedGithubRepo,
   repoFilesList,
+  githubAutoApprove,
+  refreshRepoTree,
+  setGithubActionState,
   textareaRef,
   setUsage,
   openAccountSettings,
@@ -125,6 +141,23 @@ export function useChatExecution({
 }: UseChatExecutionOptions) {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const abortRef = useRef<AbortController | null>(null);
+
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
+  const switchModeRef = useRef(switchMode);
+  switchModeRef.current = switchMode;
+  const selectedModelIdRef = useRef(selectedModelId);
+  selectedModelIdRef.current = selectedModelId;
+  const systemPromptRef = useRef(systemPrompt);
+  systemPromptRef.current = systemPrompt;
+  const selectedGithubRepoRef = useRef(selectedGithubRepo);
+  selectedGithubRepoRef.current = selectedGithubRepo;
+  const repoFilesListRef = useRef(repoFilesList);
+  repoFilesListRef.current = repoFilesList;
+  const githubAutoApproveRef = useRef(githubAutoApprove);
+  githubAutoApproveRef.current = githubAutoApprove;
 
   useEffect(() => {
     if (!isBusy) return;
@@ -143,50 +176,61 @@ export function useChatExecution({
     });
   };
 
-  const buildEffectiveSystemPrompt = (basePrompt: string) => {
+  const buildEffectiveSystemPrompt = (basePrompt: string, skipAutoForCompare = false) => {
     const token = getStoredGitHubToken();
     if (!token) return basePrompt;
 
-    const repoHint = selectedGithubRepo
-      ? `Domyślne aktywne repozytorium GitHub użytkownika w tym czacie to: "${selectedGithubRepo}".`
+    const activeRepo = selectedGithubRepoRef.current;
+    const files = repoFilesListRef.current;
+    const autoMode = !skipAutoForCompare && githubAutoApproveRef.current;
+
+    const repoHint = activeRepo
+      ? `Domyślne aktywne repozytorium GitHub użytkownika w tym czacie to: "${activeRepo}".`
       : `Użytkownik ma połączone konto GitHub API. Jeśli wskaże repozytorium w wiadomości (np. "owner/repo" lub samo "repo"), użyj go.`;
 
     const filesTreeHint =
-      selectedGithubRepo && repoFilesList.length > 0
-        ? `\nIstniejące pliki w repozytorium "${selectedGithubRepo}" (${repoFilesList.length} plików):\n${repoFilesList.slice(0, 80).map((f) => `- ${f}`).join("\n")}${repoFilesList.length > 80 ? `\n... oraz ${repoFilesList.length - 80} innych plików` : ""}\n`
+      activeRepo && files.length > 0
+        ? `\nIstniejące pliki w repozytorium "${activeRepo}" (${files.length} plików):\n${files.slice(0, 80).map((f) => `- ${f}`).join("\n")}${files.length > 80 ? `\n... oraz ${files.length - 80} innych plików` : ""}\n`
         : "";
+
+    const modeHint = autoMode
+      ? `TRYB AUTOMATYCZNY AKTYWNY: Użytkownik udzielił już stałego pozwolenia na odczyt, tworzenie, edycję plików, zakładanie gałęzi i PR-ów na GitHubie.
+- NIE pytaj użytkownika o pozwolenie, potwierdzenie ani zgodę przed odczytem, napisaniem czy utworzeniem pliku — od razu emituj odpowiednie bloki \`\`\`github-action\`\`\`.
+- Po bloku "read_file" aplikacja automatycznie odczyta plik i zwróci jego zawartość w kolejnej wiadomości, abyś mógł od razu kontynuować zadanie.
+- Gdy tworzysz zupełnie nowy plik (który nie istnieje na liście plików), wygeneruj od razu blok "commit" (lub "create_file") bez wcześniejszego "read_file".`
+      : `Możesz proponować operacje na repozytorium. Każdą użytkownik musi sam zatwierdzić na karcie — nic nie wykonuje się automatycznie.`;
 
     const githubInstruction = `
 [NARZĘDZIA GITHUB]
 ${repoHint}
 ${filesTreeHint}
-Możesz proponować operacje na repozytorium. Każdą użytkownik musi sam zatwierdzić na karcie — nic nie wykonuje się automatycznie.
-Aby zaproponować operację, wygeneruj blok o języku "github-action" z JSON-em.
+${modeHint}
+Aby wywołać operację, wygeneruj blok o języku "github-action" z JSON-em.
 
 Odczyt pliku (treść dostaniesz jako załącznik w następnej wiadomości użytkownika):
 \`\`\`github-action
-{ "action": "read_file", "repo": "${selectedGithubRepo || "owner/repo"}", "path": "ścieżka/do/pliku.ext" }
+{ "action": "read_file", "repo": "${activeRepo || "owner/repo"}", "path": "ścieżka/do/pliku.ext" }
 \`\`\`
 
-Zapis pliku:
+Zapis lub utworzenie pliku:
 \`\`\`github-action
-{ "action": "commit", "repo": "${selectedGithubRepo || "owner/repo"}", "path": "ścieżka/do/pliku.ext", "content": "pełna nowa treść pliku", "message": "Zwięzły opis commita" }
+{ "action": "commit", "repo": "${activeRepo || "owner/repo"}", "path": "ścieżka/do/pliku.ext", "content": "pełna nowa treść pliku", "message": "Zwięzły opis commita" }
 \`\`\`
 
 Pull Request:
 \`\`\`github-action
-{ "action": "pull_request", "repo": "${selectedGithubRepo || "owner/repo"}", "title": "Tytuł", "body": "Opis", "head": "gałąź-ze-zmianami" }
+{ "action": "pull_request", "repo": "${activeRepo || "owner/repo"}", "title": "Tytuł", "body": "Opis", "head": "gałąź-ze-zmianami" }
 \`\`\`
 
 Nowa gałąź:
 \`\`\`github-action
-{ "action": "create_branch", "repo": "${selectedGithubRepo || "owner/repo"}", "branch": "nowa-gałąź" }
+{ "action": "create_branch", "repo": "${activeRepo || "owner/repo"}", "branch": "nowa-gałąź" }
 \`\`\`
 
 Zasady:
-- NIGDY nie nadpisuj istniejącego pliku, którego pełnej treści nie widziałeś w tej rozmowie. Najpierw użyj read_file i poczekaj na załącznik.
+- NIGDY nie nadpisuj istniejącego pliku, którego pełnej treści nie widziałeś w tej rozmowie. Jeśli istnieje i chcesz go zmodyfikować, najpierw użyj read_file.
 - "content" to zawsze cały plik, bez skrótów typu "reszta bez zmian".
-- Nie podawaj pola "branch" przy commicie, chyba że użytkownik wskaże gałąź — aplikacja zapisze zmiany na osobnej gałęzi.`;
+- Nie podawaj pola "branch" przy commicie, chyba że użytkownik wskaże gałąź — aplikacja zapisze zmiany na osobnej gałęzi roboczej.`;
 
     return basePrompt ? `${basePrompt}\n${githubInstruction}` : githubInstruction.trim();
   };
@@ -220,6 +264,132 @@ Zasady:
     return result;
   };
 
+  const runAutoGitHubActionsForReply = async ({
+    messageId,
+    actions,
+    signal,
+  }: {
+    messageId: string;
+    actions: ParsedGitHubActionBlock[];
+    signal: AbortSignal;
+  }) => {
+    const createdBranches = new Set<string>();
+    const lastBranchByRepo = new Map<string, string>();
+    const readAttachments: ChatAttachment[] = [];
+    const readErrors: string[] = [];
+    let anyRepoMutated = false;
+    let hadReadFile = false;
+    let authError = false;
+
+    for (const entry of actions) {
+      if (signal.aborted) break;
+      const token = getStoredGitHubToken();
+      if (!token) break;
+
+      const actionKey = buildGitHubActionKey(messageId, entry.rawJson);
+      const action = entry.payload.action?.toLowerCase();
+      setGithubActionState(actionKey, { status: "running" });
+
+      try {
+        if (action === "commit" || action === "create_file" || action === "edit_file") {
+          const branchOverride = !entry.payload.branch
+            ? lastBranchByRepo.get(entry.payload.repo)
+            : undefined;
+          const prev = await previewCommit(token, entry.payload, branchOverride);
+          if (signal.aborted) break;
+
+          if (prev.after.includes("[...plik ucięty")) {
+            setGithubActionState(actionKey, {
+              status: "error",
+              preview: prev,
+              error: "Treść zawiera znacznik ucięcia — commit zablokowany.",
+            });
+            continue;
+          }
+
+          const branchKey = `${prev.owner}/${prev.repo}:${prev.branch}`;
+          const res = await applyCommit(
+            token,
+            {
+              ...prev,
+              branchExists: prev.branchExists || createdBranches.has(branchKey),
+            },
+            entry.payload.message
+          );
+          createdBranches.add(branchKey);
+          lastBranchByRepo.set(entry.payload.repo, prev.branch);
+          lastBranchByRepo.set(`${prev.owner}/${prev.repo}`, prev.branch);
+          anyRepoMutated = true;
+          setGithubActionState(actionKey, {
+            status: "done",
+            preview: prev,
+            result: res,
+          });
+        } else if (action === "create_branch") {
+          const res = await executeGitHubAction(token, entry.payload);
+          const createdName = entry.payload.branch || entry.payload.head;
+          if (createdName) {
+            lastBranchByRepo.set(entry.payload.repo, createdName);
+          }
+          anyRepoMutated = true;
+          setGithubActionState(actionKey, { status: "done", result: res });
+        } else if (action === "pull_request") {
+          const inferredHead =
+            entry.payload.head || entry.payload.branch || lastBranchByRepo.get(entry.payload.repo);
+          const res = await executeGitHubAction(token, {
+            ...entry.payload,
+            ...(inferredHead ? { head: inferredHead } : {}),
+          });
+          anyRepoMutated = true;
+          setGithubActionState(actionKey, { status: "done", result: res });
+        } else if (action === "read_file") {
+          hadReadFile = true;
+          const res = await executeGitHubAction(token, entry.payload);
+          setGithubActionState(actionKey, { status: "done", result: res });
+          if (res.content !== undefined && entry.payload.path) {
+            if (res.content.length > 200_000) {
+              readErrors.push(`${entry.payload.path}: plik jest za duży (${res.content.length} znaków)`);
+            } else if (readAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+              readErrors.push(`${entry.payload.path}: przekroczono limit ${MAX_ATTACHMENTS_PER_MESSAGE} załączników`);
+            } else {
+              const existingIdx = readAttachments.findIndex((a) => a.name === entry.payload.path);
+              const att: ChatAttachment = {
+                id: makeId(),
+                name: entry.payload.path,
+                mimeType: "text/plain",
+                kind: "text",
+                size: new Blob([res.content]).size,
+                textContent: res.content,
+              };
+              if (existingIdx >= 0) readAttachments[existingIdx] = att;
+              else readAttachments.push(att);
+            }
+          }
+        } else {
+          const res = await executeGitHubAction(token, entry.payload);
+          setGithubActionState(actionKey, { status: "done", result: res });
+        }
+      } catch (err) {
+        const errMsg =
+          err instanceof Error ? err.message : "Wystąpił błąd podczas automatycznej akcji GitHub.";
+        setGithubActionState(actionKey, { status: "error", error: errMsg });
+        if (err instanceof GitHubHttpError && (err.status === 401 || err.status === 403)) {
+          authError = true;
+          break;
+        }
+        if (action === "read_file") {
+          readErrors.push(`${entry.payload.path || "plik"}: ${errMsg}`);
+        }
+      }
+    }
+
+    if (anyRepoMutated) {
+      refreshRepoTree();
+    }
+
+    return { hadReadFile, readAttachments, readErrors, authError };
+  };
+
   const executeSingleResponse = async ({
     threadId,
     assistantMsgId,
@@ -227,6 +397,8 @@ Zasady:
     forcedModelId,
     forcedSwitchMode,
     removedMessageIds = [],
+    autoRound = 0,
+    existingController,
   }: {
     threadId: string;
     assistantMsgId: string;
@@ -234,8 +406,10 @@ Zasady:
     forcedModelId?: string | null;
     forcedSwitchMode?: SwitchMode;
     removedMessageIds?: string[];
+    autoRound?: number;
+    existingController?: AbortController;
   }) => {
-    const controller = new AbortController();
+    const controller = existingController ?? new AbortController();
     abortRef.current = controller;
     setIsBusy(true);
 
@@ -255,15 +429,20 @@ Zasady:
         }
       };
 
+      let turnSucceededReply = "";
+      let turnSucceededModelName: string | undefined;
+      let turnSucceededProvider: ModelConfig["provider"] | undefined;
+      let turnWasAborted = false;
+
       await runCascade({
-        list: models,
-        keys,
+        list: modelsRef.current,
+        keys: keysRef.current,
         serverGeminiReady,
         brokenModelIds,
-        switchMode: forcedSwitchMode ?? switchMode,
-        selectedModelId: forcedModelId !== undefined ? forcedModelId : selectedModelId,
+        switchMode: forcedSwitchMode ?? switchModeRef.current,
+        selectedModelId: forcedModelId !== undefined ? forcedModelId : selectedModelIdRef.current,
         history: historyForApi,
-        systemPrompt: buildEffectiveSystemPrompt(systemPrompt),
+        systemPrompt: buildEffectiveSystemPrompt(systemPromptRef.current),
         signal: controller.signal,
         onModelStart: (startedModel) => {
           const startedAt = Date.now();
@@ -289,6 +468,9 @@ Zasady:
           );
         },
         onSuccess: ({ model, reply, tokens, inputTokens, outputTokens, ms }) => {
+          turnSucceededReply = reply;
+          turnSucceededModelName = model.name;
+          turnSucceededProvider = model.provider;
           onModelIssue?.(model.id, null);
           recordUsage(model, {
             modelName: model.name,
@@ -321,6 +503,7 @@ Zasady:
           if (autoArtifact) setActiveArtifact(autoArtifact);
         },
         onAborted: (partial, model) => {
+          turnWasAborted = true;
           updateThreadMessages(threadId, (prev) =>
             prev.map((m) =>
               m.id === assistantMsgId
@@ -358,14 +541,100 @@ Zasady:
           recordRuntimeIssueIfNeeded(failedModel, err, message);
         },
         onModelsMutated: (updatedList) => {
+          modelsRef.current = updatedList;
           setModels(updatedList);
         },
       });
+
+      if (
+        !controller.signal.aborted &&
+        !turnWasAborted &&
+        turnSucceededReply &&
+        githubAutoApproveRef.current &&
+        getStoredGitHubToken()
+      ) {
+        const actions = extractGitHubActions(turnSucceededReply);
+        if (actions.length > 0) {
+          const outcome = await runAutoGitHubActionsForReply({
+            messageId: assistantMsgId,
+            actions,
+            signal: controller.signal,
+          });
+
+          if (
+            !controller.signal.aborted &&
+            !outcome.authError &&
+            outcome.hadReadFile &&
+            autoRound < MAX_AUTO_GITHUB_ROUNDS &&
+            (outcome.readAttachments.length > 0 || outcome.readErrors.length > 0)
+          ) {
+            const filesSummary = outcome.readAttachments.map((a) => `\`${a.name}\``).join(", ");
+            const errSuffix =
+              outcome.readErrors.length > 0
+                ? ` Błędy odczytu: ${outcome.readErrors.join("; ")}.`
+                : "";
+            const followUpContent =
+              outcome.readAttachments.length > 0
+                ? `Automatycznie wczytano z GitHuba: ${filesSummary}.${errSuffix} Kontynuuj realizację zadania bez pytania o pozwolenie.`
+                : `Automatyczny odczyt z GitHuba nie powiódł się (${outcome.readErrors.join("; ")}). Jeśli plik jeszcze nie istnieje, utwórz go bezpośrednio blokiem commit/create_file lub kontynuuj bez pytania o pozwolenie.`;
+
+            const followUpUserMsg: ChatMessage = {
+              id: makeId(),
+              kind: "user",
+              content: followUpContent,
+              ...(outcome.readAttachments.length > 0
+                ? { attachments: outcome.readAttachments }
+                : {}),
+            };
+            const nextAssistantMsgId = makeId();
+            const nextStartedAt = Date.now();
+            setNowTick(nextStartedAt);
+            const nextAssistantPlaceholder: ChatMessage = {
+              id: nextAssistantMsgId,
+              kind: "assistant",
+              content: "",
+              streaming: true,
+              streamingModelName: turnSucceededModelName,
+              streamingProvider: turnSucceededProvider,
+              streamingStartedAt: nextStartedAt,
+            };
+
+            updateThreadMessages(threadId, (prev) => [
+              ...prev,
+              followUpUserMsg,
+              nextAssistantPlaceholder,
+            ]);
+
+            const nextHistory: ApiHistoryItem[] = [
+              ...historyForApi,
+              { role: "assistant", content: turnSucceededReply },
+              {
+                role: "user",
+                content: followUpContent,
+                attachments: outcome.readAttachments,
+              },
+            ];
+
+            await executeSingleResponse({
+              threadId,
+              assistantMsgId: nextAssistantMsgId,
+              historyForApi: nextHistory,
+              forcedModelId,
+              forcedSwitchMode,
+              removedMessageIds,
+              autoRound: autoRound + 1,
+              existingController: controller,
+            });
+          }
+        }
+      }
     } finally {
-      abortRef.current = null;
-      setIsBusy(false);
-      syncThreadAfterTurn(threadId, removedMessageIds);
-      textareaRef.current?.focus();
+      if (!existingController) {
+        abortRef.current = null;
+        setIsBusy(false);
+        syncThreadAfterTurn(threadId, removedMessageIds);
+        textareaRef.current?.focus();
+      }
     }
   };
 
@@ -394,8 +663,8 @@ Zasady:
             const result = await streamFromModel({
               model,
               history: historyForApi,
-              systemPrompt: buildEffectiveSystemPrompt(systemPrompt),
-              keys,
+              systemPrompt: buildEffectiveSystemPrompt(systemPromptRef.current, true),
+              keys: keysRef.current,
               signal: controller.signal,
               onChunk: (partial) => {
                 updateThreadMessages(threadId, (prev) =>

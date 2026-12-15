@@ -22,13 +22,14 @@ isModelReady
 import { formatBytes } from "../../utils/attachments";
 import { estimateThreadContextTokens, formatContextTokensLabel } from "../../utils/chat";
 import {
+saveActiveGithubRepo,
 saveSystemPrompt
 } from "../../utils/storage";
 import type { AppController } from "../../hooks/useAppController";
 
 
 export function Composer({ app }: { app: AppController }) {
-  const { addRepoFileAttachment, setAttachmentNotice, attachmentNotice, modelMenuOpen, setModelMenuOpen, systemPromptOpen, setSystemPromptOpen, presetTitleDraft, setPresetTitleDraft, setGithubModalOpen, selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen, setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile, compareMode, setCompareMode, compareModelIds, pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, usage, keys, serverGeminiReady, modelIssues, brokenModelIds, models, setModels, switchMode, setSwitchMode, systemPrompt, setSystemPrompt, messages, prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, readyModels, currentModel, allPresets, scheduleCloudPrefSync, openAccountSettings, handleSavePreset, handleDeletePreset, handleApplyPreset, handleSelectModel, handleQuickFamilySwitch, handleUnlockModel, handleFetchModels, handleFilesAdded, handlePaste, handleDrop, handleToggleCompareModel, handleSubmit, handleKeyDown } = app;
+  const { addRepoFileAttachment, setAttachmentNotice, attachmentNotice, modelMenuOpen, setModelMenuOpen, systemPromptOpen, setSystemPromptOpen, presetTitleDraft, setPresetTitleDraft, setGithubModalOpen, githubAutoApprove, setGithubAutoApprove, selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen, setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile, compareMode, setCompareMode, compareModelIds, pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, usage, keys, serverGeminiReady, modelIssues, brokenModelIds, models, setModels, switchMode, setSwitchMode, systemPrompt, setSystemPrompt, messages, prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, readyModels, currentModel, allPresets, scheduleCloudPrefSync, openAccountSettings, handleSavePreset, handleDeletePreset, handleApplyPreset, handleSelectModel, handleQuickFamilySwitch, handleUnlockModel, handleFetchModels, handleFilesAdded, handlePaste, handleDrop, handleToggleCompareModel, handleSubmit, handleKeyDown } = app;
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
 
   const contextTokens = useMemo(
@@ -304,9 +305,17 @@ export function Composer({ app }: { app: AppController }) {
               )}
               <button
                 type="button"
+                onClick={() => setGithubAutoApprove(!githubAutoApprove)}
+                className={`composer-repo-attach-btn ${githubAutoApprove ? "is-lit" : ""}`}
+                title="Gdy włączone, AI nie pyta o pozwolenie przy odczycie, tworzeniu i edycji plików na GitHubie"
+              >
+                {githubAutoApprove ? "Auto: Wł." : "Auto: Wył."}
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setSelectedGithubRepo("");
-                  localStorage.removeItem("kaskada_active_github_repo");
+                  saveActiveGithubRepo("");
                   setRepoFilesList([]);
                 }}
                 className="composer-repo-clear-btn"

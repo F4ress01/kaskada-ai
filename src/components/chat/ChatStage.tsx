@@ -347,6 +347,7 @@ export function ChatStage({ app }: { app: AppController }) {
                           ) : (
                             <MarkdownContent
                               content={msg.content}
+                              messageId={msg.id}
                               onOpenGithubModal={() => setGithubModalOpen(true)}
                             />
                           )}
@@ -472,6 +473,7 @@ export function ChatStage({ app }: { app: AppController }) {
                               ) : (
                                 <MarkdownContent
                                   content={entry.content}
+                                  messageId={`${msg.id}:${entry.id}`}
                                   onOpenArtifact={(art) => setActiveArtifact(art)}
                                   onOpenGithubModal={() => setGithubModalOpen(true)}
                                 />
@@ -612,6 +614,7 @@ export function ChatStage({ app }: { app: AppController }) {
                         >
                           <MarkdownContent
                             content={msg.content}
+                            messageId={msg.id}
                             onOpenArtifact={(art) => setActiveArtifact(art)}
                             onOpenGithubModal={() => setGithubModalOpen(true)}
                           />

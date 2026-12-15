@@ -305,9 +305,9 @@ export function runTestsInSandbox(
     }
   };
 
-  const srcDoc = `<!doctype html><html><body><script>
-${TEST_HARNESS_RUNTIME}
-const logs = [];
+  // Testy działają w Workerze wewnątrz iframe, więc pętla nieskończona nie zawiesza karty (iframe znika po limicie czasu).
+  const workerSource = `
+${TEST_HARNESS_RUNTIME}const logs = [];
 const captureLog = (prefix) => (...args) => {
   logs.push(prefix + args.map((a) => (typeof a === "string" ? a : fmt(a))).join(" "));
 };
@@ -357,7 +357,7 @@ function require(mod) {
   throw new Error("Moduł '" + mod + "' nie jest dostępny w piaskownicy przeglądarki.");
 }
 
-window.addEventListener("message", async (event) => {
+self.addEventListener("message", async (event) => {
   const { compiledCode } = event.data || {};
   const runStart = performance.now();
   const report = {
@@ -382,7 +382,7 @@ window.addEventListener("message", async (event) => {
       report.durationMs = Math.round(performance.now() - runStart);
       report.cases = [{ id: "t-0", suite: "Testy bezpośrednie", name: "Wykonanie asercji", status: "pass", durationMs: report.durationMs }];
       report.status = "done";
-      parent.postMessage({ type: "test-report", report }, "*");
+      self.postMessage({ type: "test-report", report });
       return;
     }
 
@@ -412,24 +412,36 @@ window.addEventListener("message", async (event) => {
       else report.failed++;
       report.cases.push({ id: tc.id, suite: tc.suite, name: tc.name, status, durationMs: dur, error: errorMsg });
       report.durationMs = Math.round(performance.now() - runStart);
-      parent.postMessage({ type: "test-report", report: { ...report, cases: [...report.cases], logs: [...logs] } }, "*");
+      self.postMessage({ type: "test-report", report: { ...report, cases: [...report.cases], logs: [...logs] } });
     }
 
     report.status = "done";
     report.durationMs = Math.round(performance.now() - runStart);
-    parent.postMessage({ type: "test-report", report }, "*");
+    self.postMessage({ type: "test-report", report });
   } catch (err) {
     report.status = "error";
     report.durationMs = Math.round(performance.now() - runStart);
     report.errorMessage = err && err.message ? err.message : String(err);
-    parent.postMessage({ type: "test-report", report }, "*");
+    self.postMessage({ type: "test-report", report });
   }
 }, { once: true });
-<\/script></body></html>`;
+`;
+  const srcDoc = `<!doctype html><script>
+addEventListener("message", (event) => {
+  const { workerSource, compiledCode } = event.data;
+  const fail = (text) => parent.postMessage({ type: "test-report", report: { status: "error", total: 0, passed: 0, failed: 0, durationMs: 0, cases: [], logs: [], errorMessage: text } }, "*");
+  try {
+    const worker = new Worker(URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" })));
+    worker.onmessage = (e) => parent.postMessage(e.data, "*");
+    worker.onerror = (e) => fail(e.message || "Błąd środowiska testów");
+    worker.postMessage({ compiledCode });
+  } catch (err) { fail(String(err)); }
+}, { once: true });
+<\/script>`;
 
   window.addEventListener("message", onMessage);
   frame.onload = () => {
-    frame.contentWindow?.postMessage({ compiledCode: compiled.js }, "*");
+    frame.contentWindow?.postMessage({ compiledCode: compiled.js, workerSource }, "*");
   };
   frame.srcdoc = srcDoc;
   timer = window.setTimeout(() => {

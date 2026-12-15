@@ -34,9 +34,6 @@ export function isOriginAllowed(
 
   try {
     const parsed = new URL(normalizedOrigin);
-    if (parsed.protocol === "https:" && /\.github\.io$/i.test(parsed.hostname)) {
-      return true;
-    }
     if (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
       (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")

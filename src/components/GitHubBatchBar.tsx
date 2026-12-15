@@ -81,6 +81,10 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
     previews[it.id]?.after.includes("[...plik ucięty")
   );
 
+  const directToDefault = selectedItems.some(
+    (it) => previews[it.id] && previews[it.id].branch === previews[it.id].defaultBranch
+  );
+
   const allDone =
     selectedItems.length > 0 && selectedItems.every((it) => results[it.id]?.success);
 
@@ -229,6 +233,12 @@ export function GitHubBatchBar({ items, onOpenConnectModal }: GitHubBatchBarProp
             className="flex-1 min-w-[180px] bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2.5 py-1 font-mono text-xs text-[var(--text)]"
           />
         </label>
+      )}
+
+      {directToDefault && (
+        <p className="text-xs gh-text-warn">
+          Uwaga: zmiany zostaną zapisane bezpośrednio na gałęzi domyślnej. Wpisz inną nazwę gałęzi, aby zapisać je osobno.
+        </p>
       )}
 
       <div className="gh-batch-list">

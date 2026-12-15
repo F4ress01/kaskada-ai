@@ -71,3 +71,23 @@ test("chwilowa blokada wygasa sama", () => {
   assert.equal(isModelReady(model("a", { exhausted: true, retryAt: Date.now() + 60_000 }), keys), false);
   assert.equal(isModelReady(model("a", { exhausted: true }), keys), false);
 });
+
+test("Stop przed odpowiedzią kończy się przerwaniem, a nie błędem ani blokadą modelu", async () => {
+  const controller = new AbortController();
+  globalThis.fetch = (async (_u: string, init: RequestInit) =>
+    new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new DOMException("Przerwano", "AbortError")));
+    })) as typeof fetch;
+  const log = { aborted: false, error: "", list: [model("a")] };
+  const pending = runCascade({
+    list: log.list, keys: { ...emptyKeys, openai: "sk-test-123" }, switchMode: "cascade", selectedModelId: null,
+    history: [{ role: "user", content: "hej" }], systemPrompt: "", signal: controller.signal,
+    onModelStart: () => {}, onChunk: () => {}, onSuccess: () => {}, onSwitch: () => {},
+    onError: (e) => (log.error = e), onAborted: () => (log.aborted = true), onModelsMutated: (l) => (log.list = l),
+  });
+  controller.abort();
+  await pending;
+  assert.equal(log.aborted, true);
+  assert.equal(log.error, "");
+  assert.equal(log.list[0].exhausted, false);
+});

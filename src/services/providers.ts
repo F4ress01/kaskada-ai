@@ -235,6 +235,7 @@ export async function streamFromModel(params: StreamParams): Promise<StreamResul
         systemPrompt,
         apiKey,
         signal,
+        acceptsImages: model.vision !== false,
         onDelta: (t) => typer.push(t),
       });
     } catch (err) {

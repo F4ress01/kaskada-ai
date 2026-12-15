@@ -53,6 +53,10 @@ export function mergeSavedModels(saved: ModelConfig[]): ModelConfig[] {
       inputPer1MUsd: typeof m.inputPer1MUsd === "number" ? m.inputPer1MUsd : (def?.inputPer1MUsd ?? null),
       outputPer1MUsd: typeof m.outputPer1MUsd === "number" ? m.outputPer1MUsd : (def?.outputPer1MUsd ?? null),
       isFree: typeof m.isFree === "boolean" ? m.isFree : def?.isFree,
+      vision: typeof m.vision === "boolean" ? m.vision : def?.vision,
+      longPromptTokens: m.longPromptTokens ?? def?.longPromptTokens,
+      longInputPer1MUsd: m.longInputPer1MUsd ?? def?.longInputPer1MUsd,
+      longOutputPer1MUsd: m.longOutputPer1MUsd ?? def?.longOutputPer1MUsd,
     };
   });
   for (const def of DEFAULT_MODELS) {

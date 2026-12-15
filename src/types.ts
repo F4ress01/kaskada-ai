@@ -39,6 +39,12 @@ export interface ModelConfig {
   inputPer1MUsd?: number | null;
   outputPer1MUsd?: number | null;
   isFree?: boolean;
+  /** false = model tekstowy (obrazy są pomijane); brak pola = zakładamy, że obrazy działają. */
+  vision?: boolean;
+  /** Wyższa stawka, gdy prompt przekracza longPromptTokens (np. Claude Haiku 5.5). */
+  longPromptTokens?: number;
+  longInputPer1MUsd?: number;
+  longOutputPer1MUsd?: number;
 }
 
 export type AttachmentKind = "image" | "text";

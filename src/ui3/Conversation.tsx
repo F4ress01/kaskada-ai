@@ -6,7 +6,7 @@ import type { AppController } from "../hooks/useAppController";
 import type { ChatMessage, ModelConfig } from "../types";
 import { formatMessageTokens } from "../utils/chat";
 import { formatDuration, formatMessageCostLabel } from "../utils/cost";
-import { PaidBadge } from "./Bits";
+import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
 import { useDismiss } from "./useDismiss";
 import { useRef } from "react";
 
@@ -25,7 +25,7 @@ function Elapsed({ since, now, label }: { since?: number; now: number; label: st
 
 export function Conversation({ app }: { app: AppController }) {
   const {
-    messages, models, readyModels, currentModel, isBusy, nowTick, compareMode, chatScrollRef, chatEndRef,
+    messages, models, readyModels, modelIssues, currentModel, isBusy, nowTick, compareMode, chatScrollRef, chatEndRef,
     copiedMsgId, retryMenuMsgId, setRetryMenuMsgId, editingMsgId, setEditingMsgId, editingDraft, setEditingDraft,
     setActiveArtifact, setGithubModalOpen, handleCopyMessage, handleRetryWithModel, handleSaveEditedPrompt,
     handleSelectCompareWinner, handleDeleteMessage, activeThreadId,
@@ -80,6 +80,7 @@ export function Conversation({ app }: { app: AppController }) {
       <span className="k-meta">
         {m.modelName}
         {model && <PaidBadge model={model} />}
+        {model && <FreeBadge model={model} />}
         <span className="k-faint">
           {" · "}
           {formatMessageTokens(m)}
@@ -168,6 +169,8 @@ export function Conversation({ app }: { app: AppController }) {
                         <span className={`k-avatar ${getProviderTone(e.provider)}`}><ProviderLogo provider={e.provider} size={13} /></span>
                         <strong>{e.modelName}</strong>
                         {mdl && <PaidBadge model={mdl} />}
+                        {mdl && <FreeBadge model={mdl} />}
+                        <BrokenBadge reason={modelIssues[e.modelId]} />
                         <button
                           type="button"
                           className={`k-btn ${picked ? "is-primary" : ""}`}
@@ -237,6 +240,8 @@ export function Conversation({ app }: { app: AppController }) {
                                 <button key={m.id} type="button" className="k-menu-item" onClick={() => void handleRetryWithModel(msg.id, m)}>
                                   {m.name}
                                   <PaidBadge model={m} />
+                                  <FreeBadge model={m} />
+                                  <BrokenBadge reason={modelIssues[m.id]} />
                                 </button>
                               ))}
                             </div>

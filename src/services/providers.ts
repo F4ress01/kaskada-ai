@@ -1,11 +1,19 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
 import { getConfiguredApiBaseUrl, buildApiUrl } from "./apiBase";
-import { listOllamaModels, NETWORK_ERROR_STATUS, streamDirect, type DirectStreamResult } from "./directProviders";
-import { classifyProviderError, ProviderApiError } from "./errors";
+import {
+  listOllamaModels,
+  NETWORK_ERROR_STATUS,
+  sanitizeHistoryForModel,
+  streamDirect,
+  type DirectStreamResult,
+} from "./directProviders";
+import { classifyProviderError, formatProviderErrorMessage, ProviderApiError } from "./errors";
 import { MODEL_LISTS } from "./modelLists";
 import { readSse } from "./sse";
 
 export { ProviderApiError };
+
+let serverReachable: boolean | null = null;
 
 export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
@@ -164,31 +172,47 @@ export interface StreamResult {
   ms: number;
 }
 
-/** Opcjonalny serwer proxy (VITE_API_BASE_URL) — tylko gdy przeglądarka nie może połączyć się z dostawcą (CORS). */
+/** Serwer proxy (Gemini zawsze przez serwer; inne modele jako fallback przy blokadzie CORS). */
 async function streamViaProxy(
   p: StreamParams,
   apiKey: string,
   onDelta: (text: string) => void
 ): Promise<DirectStreamResult> {
-  const res = await fetch(buildApiUrl("/api/chat/stream"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(apiKey ? { "x-provider-key": apiKey } : {}) },
-    body: JSON.stringify({
-      provider: p.model.provider,
-      modelId: p.model.id,
-      history: p.history,
-      systemPrompt: p.systemPrompt,
-    }),
-    signal: p.signal,
-  });
+  const trimmedKey = apiKey.trim();
+  const sanitizedHistory = sanitizeHistoryForModel(p.history, p.model.vision !== false);
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl("/api/chat/stream"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(trimmedKey ? { "x-provider-key": trimmedKey } : {}),
+      },
+      body: JSON.stringify({
+        provider: p.model.provider,
+        modelId: p.model.id,
+        history: sanitizedHistory,
+        systemPrompt: p.systemPrompt,
+      }),
+      signal: p.signal,
+    });
+  } catch (err) {
+    if (p.signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) throw err;
+    throw new ProviderApiError(
+      "Nie można połączyć się z serwerem aplikacji (/api/chat/stream).",
+      NETWORK_ERROR_STATUS
+    );
+  }
   if (!res.ok || !(res.headers.get("content-type") || "").includes("text/event-stream")) {
-    let message = `Błąd serwera proxy (HTTP ${res.status})`;
+    let rawBody = "";
     try {
-      const json = (await res.json()) as { error?: string };
-      if (json.error) message = json.error;
+      rawBody = await res.text();
     } catch {
-      // brak JSON-a
+      // brak treści
     }
+    const message = rawBody
+      ? formatProviderErrorMessage(rawBody, res.status)
+      : `Błąd serwera proxy (HTTP ${res.status})`;
     throw new ProviderApiError(message, res.status);
   }
   const out: DirectStreamResult = { tokens: null, inputTokens: null, outputTokens: null, truncated: false };
@@ -197,9 +221,13 @@ async function streamViaProxy(
     res,
     (event) => {
       if (event.type === "error") {
+        const status = typeof event.status === "number" ? event.status : 500;
         throw new ProviderApiError(
-          typeof event.message === "string" ? event.message : "Błąd strumienia odpowiedzi",
-          typeof event.status === "number" ? event.status : 500
+          formatProviderErrorMessage(
+            typeof event.message === "string" ? event.message : "Błąd strumienia odpowiedzi",
+            status
+          ),
+          status
         );
       }
       if (event.type === "delta" && typeof event.text === "string") onDelta(event.text);
@@ -227,26 +255,31 @@ export async function streamFromModel(params: StreamParams): Promise<StreamResul
 
   let result: DirectStreamResult;
   try {
-    try {
-      result = await streamDirect({
-        provider: model.provider,
-        modelId: model.id,
-        history,
-        systemPrompt,
-        apiKey,
-        signal,
-        acceptsImages: model.vision !== false,
-        onDelta: (t) => typer.push(t),
-      });
-    } catch (err) {
-      // Proxy pomaga tylko wtedy, gdy zapytanie nie dotarło do dostawcy (np. CORS) i nic jeszcze nie wyświetlono.
-      const canProxy =
-        err instanceof ProviderApiError &&
-        err.status === NETWORK_ERROR_STATUS &&
-        model.provider !== "ollama" &&
-        getConfiguredApiBaseUrl() !== "";
-      if (!canProxy) throw err;
+    if (model.provider === "gemini") {
       result = await streamViaProxy(params, apiKey, (t) => typer.push(t));
+    } else {
+      try {
+        result = await streamDirect({
+          provider: model.provider,
+          modelId: model.id,
+          history,
+          systemPrompt,
+          apiKey,
+          signal,
+          acceptsImages: model.vision !== false,
+          onDelta: (t) => typer.push(t),
+        });
+      } catch (err) {
+        // Proxy pomaga tylko wtedy, gdy zapytanie nie dotarło do dostawcy (np. CORS) i nic jeszcze nie wyświetlono.
+        const hasBackend = serverReachable === true || getConfiguredApiBaseUrl() !== "";
+        const canProxy =
+          err instanceof ProviderApiError &&
+          err.status === NETWORK_ERROR_STATUS &&
+          model.provider !== "ollama" &&
+          hasBackend;
+        if (!canProxy) throw err;
+        result = await streamViaProxy(params, apiKey, (t) => typer.push(t));
+      }
     }
   } catch (err) {
     typer.abortCleanup();
@@ -270,9 +303,183 @@ export async function fetchOllamaLocalModels(): Promise<string[]> {
   return listOllamaModels();
 }
 
-/** Lista modeli pobrana wprost od dostawcy (kluczem użytkownika). */
+export async function checkServerCapabilities(): Promise<{
+  serverAvailable: boolean;
+  geminiReady: boolean;
+}> {
+  try {
+    const res = await fetch(buildApiUrl("/api/health"), {
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) {
+      serverReachable = false;
+      return { serverAvailable: false, geminiReady: false };
+    }
+    const json = (await res.json()) as { ok?: boolean; geminiReady?: boolean };
+    const serverAvailable = Boolean(json.ok);
+    serverReachable = serverAvailable;
+    return {
+      serverAvailable,
+      geminiReady: Boolean(json.ok && json.geminiReady),
+    };
+  } catch {
+    serverReachable = false;
+    return { serverAvailable: false, geminiReady: false };
+  }
+}
+
+function ollamaHasModel(installed: string[], modelId: string): boolean {
+  const target = modelId.trim().toLowerCase();
+  return installed.some((tag) => {
+    const lower = tag.trim().toLowerCase();
+    return lower === target || lower === `${target}:latest` || lower.split(":")[0] === target;
+  });
+}
+
+/** Sprawdza dostępność modeli NVIDIA (np. DeepSeek) oraz lokalnej Ollamy (np. qwen3). */
+export async function probeProviderAvailability(
+  models: ModelConfig[],
+  serverAvailable = serverReachable === true
+): Promise<Record<string, string>> {
+  const issues: Record<string, string> = {};
+  const nvidiaModels = models.filter((m) => m.enabled && m.provider === "nvidia");
+  const ollamaModels = models.filter((m) => m.enabled && m.provider === "ollama");
+
+  const checkNvidia = async () => {
+    if (nvidiaModels.length === 0) return;
+    const hasBackend = serverAvailable || getConfiguredApiBaseUrl() !== "";
+    if (hasBackend) {
+      try {
+        const res = await fetch(buildApiUrl("/api/providers/nvidia-models"), {
+          signal: AbortSignal.timeout(4_500),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          models?: string[];
+          error?: string;
+        };
+        if (res.ok && data.ok && Array.isArray(data.models)) {
+          const available = new Set(data.models);
+          for (const m of nvidiaModels) {
+            if (!available.has(m.id)) {
+              issues[m.id] = `Model „${m.id}” nie jest dostępny w katalogu NVIDIA NIM.`;
+            }
+          }
+          return;
+        }
+        const reason = data.error || `API NVIDIA NIM odpowiedziało błędem (HTTP ${res.status}).`;
+        for (const m of nvidiaModels) issues[m.id] = reason;
+        return;
+      } catch {
+        for (const m of nvidiaModels) {
+          issues[m.id] = "Brak połączenia z API NVIDIA NIM przez serwer.";
+        }
+        return;
+      }
+    }
+
+    try {
+      const res = await fetch("https://integrate.api.nvidia.com/v1/models", {
+        signal: AbortSignal.timeout(3_500),
+      });
+      if (!res.ok) {
+        for (const m of nvidiaModels) {
+          issues[m.id] = `API NVIDIA NIM odpowiedziało błędem (HTTP ${res.status}).`;
+        }
+        return;
+      }
+      const data = (await res.json()) as { data?: Array<{ id: string }> };
+      const available = new Set((data.data ?? []).map((item) => item.id));
+      for (const m of nvidiaModels) {
+        if (!available.has(m.id)) {
+          issues[m.id] = `Model „${m.id}” nie jest dostępny w katalogu NVIDIA NIM.`;
+        }
+      }
+    } catch {
+      for (const m of nvidiaModels) {
+        issues[m.id] =
+          "API NVIDIA blokuje zapytania z przeglądarki (CORS) bez skonfigurowanego serwera proxy.";
+      }
+    }
+  };
+
+  const checkOllama = async () => {
+    if (ollamaModels.length === 0) return;
+    let installed: string[] | null = null;
+    try {
+      installed = await listOllamaModels();
+    } catch {
+      const isLocalHost =
+        typeof window !== "undefined" &&
+        (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+      if (serverAvailable && isLocalHost) {
+        try {
+          const res = await fetch(buildApiUrl("/api/providers/ollama-tags"), {
+            signal: AbortSignal.timeout(2_500),
+          });
+          if (res.ok) {
+            const json = (await res.json()) as { models?: string[] };
+            if (Array.isArray(json.models)) installed = json.models;
+          }
+        } catch {
+          // brak lokalnej Ollamy
+        }
+      }
+    }
+
+    if (!installed) {
+      for (const m of ollamaModels) {
+        issues[m.id] = "Brak połączenia z lokalną Ollamą (localhost:11434).";
+      }
+      return;
+    }
+
+    for (const m of ollamaModels) {
+      if (!ollamaHasModel(installed, m.id)) {
+        issues[m.id] = `Model „${m.id}” nie jest pobrany w Ollamie (uruchom: ollama pull ${m.id}).`;
+      }
+    }
+  };
+
+  await Promise.all([checkNvidia(), checkOllama()]);
+  return issues;
+}
+
+async function fetchModelsViaServer(provider: string, key: string): Promise<string[]> {
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl("/api/models/fetch"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, apiKey: key }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new ProviderApiError(
+      `Nie można pobrać listy modeli od ${provider} z serwera aplikacji.`,
+      NETWORK_ERROR_STATUS
+    );
+  }
+  if (!res.ok) {
+    let message = `Nie udało się pobrać modeli od ${provider} (HTTP ${res.status}).`;
+    try {
+      const json = (await res.json()) as { error?: string };
+      if (json.error) message = json.error;
+    } catch {
+      // brak JSON-a
+    }
+    throw new ProviderApiError(message, res.status);
+  }
+  const json = (await res.json()) as { models?: string[] };
+  return Array.isArray(json.models) ? json.models : [];
+}
+
+/** Lista modeli pobrana z serwera (Gemini) albo wprost od dostawcy (kluczem użytkownika). */
 export async function fetchAvailableModels(provider: string, apiKey: string): Promise<string[]> {
   const key = apiKey.trim();
+  if (provider === "gemini") {
+    return fetchModelsViaServer(provider, key);
+  }
   if (!key) throw new ProviderApiError("Brak klucza API.", 401);
   const source = MODEL_LISTS[provider];
   if (!source) return [];
@@ -280,6 +487,9 @@ export async function fetchAvailableModels(provider: string, apiKey: string): Pr
   try {
     res = await fetch(source.url, { headers: source.headers(key), signal: AbortSignal.timeout(10_000) });
   } catch {
+    if (getConfiguredApiBaseUrl() !== "") {
+      return fetchModelsViaServer(provider, key);
+    }
     throw new ProviderApiError(
       `Nie można pobrać listy modeli od ${provider} (brak sieci albo blokada przeglądarki).`,
       NETWORK_ERROR_STATUS

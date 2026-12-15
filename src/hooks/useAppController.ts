@@ -16,7 +16,12 @@ import {
   saveCloudApiKeys,
   saveCloudPreset,
 } from "../services/firebaseSync";
-import { fetchAvailableModels, fetchOllamaLocalModels } from "../services/providers";
+import {
+  checkServerCapabilities,
+  fetchAvailableModels,
+  fetchOllamaLocalModels,
+  probeProviderAvailability,
+} from "../services/providers";
 import type {
   ApiKeys,
   ArtifactItem,
@@ -111,6 +116,9 @@ export function useAppController() {
 
   const [usage, setUsage] = useState<UsageLedger>(() => loadUsage());
   const [keys, setKeys] = useState<ApiKeys>(() => loadKeys());
+  const [serverAvailable, setServerAvailable] = useState(false);
+  const [serverGeminiReady, setServerGeminiReady] = useState(false);
+  const [modelIssues, setModelIssues] = useState<Record<string, string>>({});
   const [models, setModels] = useState<ModelConfig[]>(() => loadModels());
   const [switchMode, setSwitchMode] = useState<SwitchMode>(() => loadSwitchMode());
   const [selectedModelId, setSelectedModelId] = useState<string | null>(() =>
@@ -195,14 +203,48 @@ export function useAppController() {
     return () => window.clearTimeout(timer);
   }, [models, cooldownTick]);
 
+  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void checkServerCapabilities().then(({ serverAvailable: srv, geminiReady }) => {
+      if (!cancelled) {
+        setServerAvailable(srv);
+        setServerGeminiReady(geminiReady);
+        setCapabilitiesLoaded(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshProviderIssues = async (targetModels = models, srvAvailable = serverAvailable) => {
+    const probed = await probeProviderAvailability(targetModels, srvAvailable);
+    setModelIssues(probed);
+  };
+
+  useEffect(() => {
+    if (!capabilitiesLoaded) return;
+    let cancelled = false;
+    void probeProviderAvailability(models, serverAvailable).then((probed) => {
+      if (!cancelled) setModelIssues(probed);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [capabilitiesLoaded, serverAvailable, keys, modelMenuOpen, models.length]);
+
+  const brokenModelIds = useMemo(() => new Set(Object.keys(modelIssues)), [modelIssues]);
+
   const readyModels = useMemo(
-    () => models.filter((m) => isModelReady(m, keys)),
-    [models, keys, cooldownTick]
+    () => models.filter((m) => isModelReady(m, keys, serverGeminiReady, brokenModelIds)),
+    [models, keys, serverGeminiReady, brokenModelIds, cooldownTick]
   );
 
   const currentModel = useMemo(
-    () => resolveActiveModel(models, keys, switchMode, selectedModelId),
-    [models, keys, switchMode, selectedModelId, cooldownTick]
+    () => resolveActiveModel(models, keys, switchMode, selectedModelId, serverGeminiReady, brokenModelIds),
+    [models, keys, switchMode, selectedModelId, serverGeminiReady, brokenModelIds, cooldownTick]
   );
 
   const allPresets = useMemo(
@@ -219,14 +261,14 @@ export function useAppController() {
     let count = 0;
     if (keys.openai.trim().length > 4) count++;
     if (keys.anthropic.trim().length > 4) count++;
-    if (keys.gemini.trim().length > 4) count++;
+    if (keys.gemini.trim().length > 4 || serverGeminiReady) count++;
     if (keys.groq.trim().length > 4) count++;
     if (keys.openrouter.trim().length > 4) count++;
     if (keys.nvidia.trim().length > 4) count++;
     if (keys.mistral.trim().length > 4) count++;
     if (keys.ollamaEnabled) count++;
     return count;
-  }, [keys]);
+  }, [keys, serverGeminiReady]);
 
   useEffect(() => {
     const readyIds = new Set(readyModels.map((m) => m.id));
@@ -308,10 +350,26 @@ export function useAppController() {
     setAccountSettingsOpen(true);
   };
 
+  const handleModelIssue = (modelId: string, reason: string | null) => {
+    setModelIssues((prev) => {
+      if (reason === null) {
+        if (!(modelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      }
+      if (prev[modelId] === reason) return prev;
+      return { ...prev, [modelId]: reason };
+    });
+  };
+
   const chatExecution = useChatExecution({
     isBusy,
     setIsBusy,
     keys,
+    serverGeminiReady,
+    brokenModelIds,
+    onModelIssue: handleModelIssue,
     models,
     setModels,
     switchMode,
@@ -530,7 +588,9 @@ export function useAppController() {
 
   const handleQuickFamilySwitch = (family: ModelFamily) => {
     if (chatExecution.isBusy) return;
-    const readyInFamily = models.find((m) => m.family === family && isModelReady(m, keys));
+    const readyInFamily = models.find(
+      (m) => m.family === family && isModelReady(m, keys, serverGeminiReady, brokenModelIds)
+    );
     if (readyInFamily) {
       setSelectedModelId(readyInFamily.id);
       setSwitchMode("manual");
@@ -552,7 +612,7 @@ export function useAppController() {
   const handleFetchModels = async (): Promise<AvailableModel[]> => {
     const providers = (Object.keys(keys) as Array<keyof ApiKeys>).filter(
       (p): p is Exclude<keyof ApiKeys, "ollamaEnabled"> =>
-        p !== "ollamaEnabled" && hasKeyForProvider(p, keys)
+        p !== "ollamaEnabled" && hasKeyForProvider(p, keys, serverGeminiReady)
     );
     if (providers.length === 0) throw new Error("Najpierw dodaj klucz API.");
     const results = await Promise.allSettled(
@@ -575,13 +635,21 @@ export function useAppController() {
     if (cloudSync.canCloudSync && cloudSync.user) {
       void saveCloudApiKeys(cloudSync.user.uid, newKeys);
     }
-    if (hasAnyConfiguredProvider(newKeys)) {
+    if (hasAnyConfiguredProvider(newKeys) || serverGeminiReady) {
       const currentValid =
         selectedModelId &&
-        models.some((m) => m.id === selectedModelId && hasKeyForProvider(m.provider, newKeys));
+        models.some(
+          (m) =>
+            m.id === selectedModelId &&
+            hasKeyForProvider(m.provider, newKeys, serverGeminiReady) &&
+            !brokenModelIds.has(m.id)
+        );
       if (!currentValid) {
         const firstReady = models.find(
-          (m) => hasKeyForProvider(m.provider, newKeys) && m.enabled
+          (m) =>
+            hasKeyForProvider(m.provider, newKeys, serverGeminiReady) &&
+            m.enabled &&
+            !brokenModelIds.has(m.id)
         );
         if (firstReady) {
           setSelectedModelId(firstReady.id);
@@ -600,6 +668,7 @@ export function useAppController() {
         "Ollama działa, ale nie ma jeszcze pobranych modeli (użyj np. ollama pull qwen3)."
       );
     }
+    let updatedList: ModelConfig[] = [];
     setModels((prev) => {
       const withoutOllama = prev.filter((m) => m.provider !== "ollama");
       const detected: ModelConfig[] = installed.map((name) => ({
@@ -617,8 +686,10 @@ export function useAppController() {
         inputPer1MUsd: 0,
         outputPer1MUsd: 0,
       }));
-      return [...withoutOllama, ...detected];
+      updatedList = [...withoutOllama, ...detected];
+      return updatedList;
     });
+    void refreshProviderIssues(updatedList, serverAvailable);
   };
 
   const handleFilesAdded = async (files: FileList | File[]) => {
@@ -708,6 +779,9 @@ export function useAppController() {
     setIsDraggingOver,
     usage,
     keys,
+    serverGeminiReady,
+    modelIssues,
+    brokenModelIds,
     models,
     setModels,
     switchMode,

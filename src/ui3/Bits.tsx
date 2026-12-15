@@ -17,6 +17,15 @@ export function FreeBadge({ model }: { model: Pick<ModelConfig, "provider" | "is
   return <span className="k-badge k-badge-free">Darmowy</span>;
 }
 
+export function BrokenBadge({ reason }: { reason?: string }) {
+  if (!reason) return null;
+  return (
+    <span className="k-badge k-badge-broken" title={reason}>
+      Nie działa
+    </span>
+  );
+}
+
 export function Mark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">

@@ -45,14 +45,17 @@ export function mergeSavedModels(saved: ModelConfig[]): ModelConfig[] {
   const known = new Set(kept.map((m) => m.id));
   const merged: ModelConfig[] = kept.map((m) => {
     const def = DEFAULT_MODELS.find((d) => d.id === m.id);
+    const forceFree = def?.isFree === true;
     return {
       ...m,
+      name: def && m.name === m.id ? def.name : m.name,
+      custom: def ? undefined : m.custom,
       family: m.family || def?.family || "Inne",
       usedTokens: typeof m.usedTokens === "number" ? m.usedTokens : 0,
       unknownTokenResponses: typeof m.unknownTokenResponses === "number" ? m.unknownTokenResponses : 0,
-      inputPer1MUsd: typeof m.inputPer1MUsd === "number" ? m.inputPer1MUsd : (def?.inputPer1MUsd ?? null),
-      outputPer1MUsd: typeof m.outputPer1MUsd === "number" ? m.outputPer1MUsd : (def?.outputPer1MUsd ?? null),
-      isFree: typeof m.isFree === "boolean" ? m.isFree : def?.isFree,
+      inputPer1MUsd: forceFree ? 0 : typeof m.inputPer1MUsd === "number" ? m.inputPer1MUsd : (def?.inputPer1MUsd ?? null),
+      outputPer1MUsd: forceFree ? 0 : typeof m.outputPer1MUsd === "number" ? m.outputPer1MUsd : (def?.outputPer1MUsd ?? null),
+      isFree: forceFree ? true : typeof m.isFree === "boolean" ? m.isFree : def?.isFree,
       vision: typeof m.vision === "boolean" ? m.vision : def?.vision,
       longPromptTokens: m.longPromptTokens ?? def?.longPromptTokens,
       longInputPer1MUsd: m.longInputPer1MUsd ?? def?.longInputPer1MUsd,

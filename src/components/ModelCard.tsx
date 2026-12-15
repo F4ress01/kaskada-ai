@@ -1,11 +1,13 @@
 import { Check, RotateCcw } from "lucide-react";
 import type { ModelConfig } from "../types";
 import { isExhausted } from "../services/cascade";
+import { modelAccess } from "../ui3/pricing";
 
 interface ModelCardProps {
   model: ModelConfig;
   hasKey: boolean;
   isActive: boolean;
+  issueReason?: string;
   onSelect: (modelId: string) => void;
   onUnlock: (modelId: string) => void;
 }
@@ -14,15 +16,21 @@ export function ModelCard({
   model,
   hasKey,
   isActive,
+  issueReason,
   onSelect,
   onUnlock,
 }: ModelCardProps) {
   const exhausted = isExhausted(model);
-  const isSelectable = model.enabled && hasKey && !exhausted;
+  const isBroken = Boolean(issueReason);
+  const isSelectable = model.enabled && hasKey && !exhausted && !isBroken;
+  const access = modelAccess(model);
 
   let statusText = "Gotowy";
   let statusClass = "status-ready";
-  if (!hasKey) {
+  if (isBroken) {
+    statusText = "Nie działa";
+    statusClass = "status-broken";
+  } else if (!hasKey) {
     statusText = "Brak klucza";
     statusClass = "status-nokey";
   } else if (exhausted) {
@@ -55,6 +63,7 @@ export function ModelCard({
       ]
         .filter(Boolean)
         .join(" ")}
+      title={issueReason}
     >
       <button
         type="button"
@@ -67,6 +76,12 @@ export function ModelCard({
             {model.family === "Inne" ? model.provider.toUpperCase() : model.family}
           </span>
           <span className="model-row-name">{model.name}</span>
+          {access === "free" && (
+            <span className="model-access-tag is-free">Darmowy</span>
+          )}
+          {access === "paid" && (
+            <span className="model-access-tag is-paid">Płatny</span>
+          )}
           {isActive && <Check size={14} className="model-row-check" />}
         </div>
         <div className="model-row-meta">
@@ -77,8 +92,10 @@ export function ModelCard({
       </button>
 
       <div className="model-row-right">
-        <span className={`model-status ${statusClass}`}>{statusText}</span>
-        {exhausted && (
+        <span className={`model-status ${statusClass}`} title={issueReason}>
+          {statusText}
+        </span>
+        {exhausted && !isBroken && (
           <button
             type="button"
             className="icon-btn-sm"

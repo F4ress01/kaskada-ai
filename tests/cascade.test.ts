@@ -70,6 +70,9 @@ test("chwilowa blokada wygasa sama", () => {
   assert.equal(isModelReady(model("a", { exhausted: true, retryAt: Date.now() - 1 }), keys), true);
   assert.equal(isModelReady(model("a", { exhausted: true, retryAt: Date.now() + 60_000 }), keys), false);
   assert.equal(isModelReady(model("a", { exhausted: true }), keys), false);
+  const geminiModel = model("g", { provider: "gemini" });
+  assert.equal(isModelReady(geminiModel, emptyKeys, false), false);
+  assert.equal(isModelReady(geminiModel, emptyKeys, true), true);
 });
 
 test("Stop przed odpowiedzią kończy się przerwaniem, a nie błędem ani blokadą modelu", async () => {

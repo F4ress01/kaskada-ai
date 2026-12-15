@@ -27,14 +27,6 @@ export const MODEL_LISTS: Record<string, ModelListSource> = {
     }),
     pick: ids,
   },
-  gemini: {
-    url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
-    headers: (key) => ({ "x-goog-api-key": key }),
-    pick: (json) =>
-      ((json as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> }).models ?? [])
-        .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-        .map((m) => m.name.replace(/^models\//, "")),
-  },
   groq: { url: "https://api.groq.com/openai/v1/models", headers: bearer, pick: ids },
   openrouter: { url: "https://openrouter.ai/api/v1/models", headers: bearer, pick: ids },
   mistral: { url: "https://api.mistral.ai/v1/models", headers: bearer, pick: ids },

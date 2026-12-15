@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type Dispatch, type FormEvent, type Keyboa
 import { extractLatestArtifact } from "../components/MarkdownContent";
 import type { AccountSettingsSection } from "../components/AccountSettingsModal";
 import { runCascade } from "../services/cascade";
+import { NETWORK_ERROR_STATUS } from "../services/directProviders";
+import { classifyProviderError, ProviderApiError } from "../services/errors";
 import { sanitizeFirestoreId } from "../services/firebaseSync";
 import { getStoredGitHubToken } from "../services/githubService";
 import { isAbortError, streamFromModel } from "../services/providers";
@@ -27,6 +29,9 @@ interface UseChatExecutionOptions {
   isBusy: boolean;
   setIsBusy: Dispatch<SetStateAction<boolean>>;
   keys: ApiKeys;
+  serverGeminiReady?: boolean;
+  brokenModelIds?: ReadonlySet<string>;
+  onModelIssue?: (modelId: string, reason: string | null) => void;
   models: ModelConfig[];
   setModels: Dispatch<SetStateAction<ModelConfig[]>>;
   switchMode: SwitchMode;
@@ -77,6 +82,9 @@ export function useChatExecution({
   isBusy,
   setIsBusy,
   keys,
+  serverGeminiReady = false,
+  brokenModelIds,
+  onModelIssue,
   models,
   setModels,
   switchMode,
@@ -232,9 +240,26 @@ Zasady:
     setIsBusy(true);
 
     try {
+      const recordRuntimeIssueIfNeeded = (model: ModelConfig, err: unknown, message: string) => {
+        if (model.provider !== "nvidia" && model.provider !== "ollama") return;
+        const status = err instanceof ProviderApiError ? err.status : undefined;
+        const kind = classifyProviderError(err);
+        if (
+          status === NETWORK_ERROR_STATUS ||
+          kind === "unavailable" ||
+          status === 404 ||
+          status === 502 ||
+          status === 503
+        ) {
+          onModelIssue?.(model.id, message);
+        }
+      };
+
       await runCascade({
         list: models,
         keys,
+        serverGeminiReady,
+        brokenModelIds,
         switchMode: forcedSwitchMode ?? switchMode,
         selectedModelId: forcedModelId !== undefined ? forcedModelId : selectedModelId,
         history: historyForApi,
@@ -264,6 +289,7 @@ Zasady:
           );
         },
         onSuccess: ({ model, reply, tokens, inputTokens, outputTokens, ms }) => {
+          onModelIssue?.(model.id, null);
           recordUsage(model, {
             modelName: model.name,
             provider: model.provider,
@@ -328,6 +354,9 @@ Zasady:
             { id: makeId(), kind: "system-error", content: errMsg },
           ]);
         },
+        onModelError: (failedModel, err, message) => {
+          recordRuntimeIssueIfNeeded(failedModel, err, message);
+        },
         onModelsMutated: (updatedList) => {
           setModels(updatedList);
         },
@@ -384,6 +413,7 @@ Zasady:
               },
             });
 
+            onModelIssue?.(model.id, null);
             recordUsage(model, {
               modelName: model.name,
               provider: model.provider,
@@ -440,6 +470,12 @@ Zasady:
               : err instanceof Error
                 ? err.message
                 : "Nieznany błąd";
+            if (!isAbortError(err) && (model.provider === "nvidia" || model.provider === "ollama")) {
+              const status = err instanceof ProviderApiError ? err.status : undefined;
+              if (status === NETWORK_ERROR_STATUS || classifyProviderError(err) === "unavailable") {
+                onModelIssue?.(model.id, msg);
+              }
+            }
             updateThreadMessages(threadId, (prev) =>
               prev.map((m) =>
                 m.id === compareMsgId && m.comparisons

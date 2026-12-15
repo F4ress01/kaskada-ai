@@ -11,6 +11,9 @@ interface CascadePopoverProps {
   disabled?: boolean;
   models: ModelConfig[];
   keys: ApiKeys;
+  serverGeminiReady?: boolean;
+  modelIssues?: Record<string, string>;
+  brokenModelIds?: ReadonlySet<string>;
   currentModelId: string | null;
   switchMode: SwitchMode;
   onChangeSwitchMode: (mode: SwitchMode) => void;
@@ -43,6 +46,9 @@ export function CascadePopover({
   disabled = false,
   models,
   keys,
+  serverGeminiReady = false,
+  modelIssues,
+  brokenModelIds,
   currentModelId,
   switchMode,
   onChangeSwitchMode,
@@ -63,8 +69,16 @@ export function CascadePopover({
   const [query, setQuery] = useState("");
 
   const priorityOf = (m: ModelConfig): number => {
-    if (isModelReady(m, keys)) return 0;
-    if (m.enabled && hasKeyForProvider(m.provider, keys) && isExhausted(m)) return 1;
+    if (isModelReady(m, keys, serverGeminiReady, brokenModelIds)) return 0;
+    if (
+      m.enabled &&
+      hasKeyForProvider(m.provider, keys, serverGeminiReady) &&
+      isExhausted(m) &&
+      !brokenModelIds?.has(m.id)
+    ) {
+      return 1;
+    }
+    if (brokenModelIds?.has(m.id)) return 3;
     return 2;
   };
 
@@ -83,7 +97,7 @@ export function CascadePopover({
     });
 
     return [...list].sort((a, b) => priorityOf(a) - priorityOf(b));
-  }, [models, keys, familyFilter, query]);
+  }, [models, keys, serverGeminiReady, brokenModelIds, familyFilter, query]);
 
   if (!open) return null;
 
@@ -181,8 +195,9 @@ export function CascadePopover({
                 <div className="flex-1 min-w-0">
                   <ModelCard
                     model={model}
-                    hasKey={hasKeyForProvider(model.provider, keys)}
+                    hasKey={hasKeyForProvider(model.provider, keys, serverGeminiReady)}
                     isActive={currentModelId === model.id}
+                    issueReason={modelIssues?.[model.id]}
                     onSelect={(id) => {
                       if (!disabled) onSelectModel(id);
                     }}

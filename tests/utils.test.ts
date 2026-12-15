@@ -144,4 +144,32 @@ test("oznaczenie płatnych modeli: cennik, dostawca i modele darmowe", () => {
   assert.equal(modelAccess(m({ provider: "ollama" })), "free");
   assert.equal(modelAccess(m({ provider: "groq" })), "unknown");
   for (const d of DEFAULT_MODELS.filter((x) => ["openai", "anthropic"].includes(x.provider))) assert.equal(modelAccess(d), "paid", d.id);
+
+  const expectedFreeIds = [
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+  ];
+  for (const id of expectedFreeIds) {
+    const found = DEFAULT_MODELS.find((d) => d.id === id);
+    assert.ok(found, id);
+    assert.equal(modelAccess(found), "free", id);
+  }
+  const neon = DEFAULT_MODELS.find((d) => d.id === "gemini-4-neon");
+  assert.ok(neon);
+  assert.equal(modelAccess(neon), "paid");
+
+  const upgraded = mergeSavedModels([
+    model("gemini-4-hydrogen", { provider: "gemini", family: "Gemini", isFree: false, inputPer1MUsd: 0.25, outputPer1MUsd: 1 }),
+    model("gemini-3.5-flash-lite", { provider: "gemini", family: "Gemini", custom: true }),
+  ]);
+  const upgradedHydrogen = upgraded.find((d) => d.id === "gemini-4-hydrogen")!;
+  const upgradedLite = upgraded.find((d) => d.id === "gemini-3.5-flash-lite")!;
+  assert.equal(upgradedHydrogen.isFree, true);
+  assert.equal(upgradedHydrogen.inputPer1MUsd, 0);
+  assert.equal(upgradedLite.name, "Gemini 3.5 Flash-Lite");
+  assert.equal(modelAccess(upgradedLite), "free");
 });

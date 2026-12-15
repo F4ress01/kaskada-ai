@@ -28,7 +28,7 @@ import type { AppController } from "../../hooks/useAppController";
 
 
 export function Composer({ app }: { app: AppController }) {
-  const { addRepoFileAttachment, setAttachmentNotice, attachmentNotice, modelMenuOpen, setModelMenuOpen, systemPromptOpen, setSystemPromptOpen, presetTitleDraft, setPresetTitleDraft, setGithubModalOpen, selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen, setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile, compareMode, setCompareMode, compareModelIds, pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, usage, keys, models, setModels, switchMode, setSwitchMode, systemPrompt, setSystemPrompt, messages, prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, readyModels, currentModel, allPresets, scheduleCloudPrefSync, openAccountSettings, handleSavePreset, handleDeletePreset, handleApplyPreset, handleSelectModel, handleQuickFamilySwitch, handleUnlockModel, handleFetchModels, handleFilesAdded, handlePaste, handleDrop, handleToggleCompareModel, handleSubmit, handleKeyDown } = app;
+  const { addRepoFileAttachment, setAttachmentNotice, attachmentNotice, modelMenuOpen, setModelMenuOpen, systemPromptOpen, setSystemPromptOpen, presetTitleDraft, setPresetTitleDraft, setGithubModalOpen, selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen, setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile, compareMode, setCompareMode, compareModelIds, pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, usage, keys, serverGeminiReady, modelIssues, brokenModelIds, models, setModels, switchMode, setSwitchMode, systemPrompt, setSystemPrompt, messages, prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, readyModels, currentModel, allPresets, scheduleCloudPrefSync, openAccountSettings, handleSavePreset, handleDeletePreset, handleApplyPreset, handleSelectModel, handleQuickFamilySwitch, handleUnlockModel, handleFetchModels, handleFilesAdded, handlePaste, handleDrop, handleToggleCompareModel, handleSubmit, handleKeyDown } = app;
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
 
   const contextTokens = useMemo(
@@ -76,6 +76,9 @@ export function Composer({ app }: { app: AppController }) {
         disabled={isBusy}
         models={models}
         keys={keys}
+        serverGeminiReady={serverGeminiReady}
+        modelIssues={modelIssues}
+        brokenModelIds={brokenModelIds}
         currentModelId={currentModel?.id ?? null}
         switchMode={switchMode}
         onChangeSwitchMode={(nextMode) => {
@@ -471,7 +474,7 @@ export function Composer({ app }: { app: AppController }) {
                   {QUICK_FAMILIES.map((fam) => {
                     const isSelectedFamily = currentModel?.family === fam;
                     const hasReadyInFamily = models.some(
-                      (m) => m.family === fam && isModelReady(m, keys)
+                      (m) => m.family === fam && isModelReady(m, keys, serverGeminiReady, brokenModelIds)
                     );
                     return (
                       <button

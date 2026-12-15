@@ -1531,12 +1531,31 @@ a:focus-visible {
   color: var(--success);
 }
 
-.status-exhausted {
+.status-exhausted,
+.status-broken {
   color: var(--danger);
 }
 
 .status-nokey {
   color: var(--warn);
+}
+
+.model-access-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.model-access-tag.is-free {
+  color: var(--success);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.model-access-tag.is-paid {
+  color: var(--warn);
+  background: rgba(245, 158, 11, 0.12);
 }
 
 /* Artifacts Panel & Test Runner */

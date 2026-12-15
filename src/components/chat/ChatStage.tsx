@@ -40,6 +40,8 @@ export function ChatStage({ app }: { app: AppController }) {
     setEditingDraft,
     compareMode,
     keys,
+    serverGeminiReady,
+    brokenModelIds,
     models,
     activeThreadId,
     setActiveArtifact,
@@ -190,7 +192,7 @@ export function ChatStage({ app }: { app: AppController }) {
             <div className="provider-grid" role="group" aria-label="Wybór dostawcy">
               {PROVIDER_CARDS.map((card) => {
                 const readyModel = models.find(
-                  (m) => m.family === card.family && isModelReady(m, keys)
+                  (m) => m.family === card.family && isModelReady(m, keys, serverGeminiReady, brokenModelIds)
                 );
                 const isActive = currentModel?.family === card.family;
                 return (

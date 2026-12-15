@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
 import { isOriginAllowed, parseAllowedOrigins } from "./src/services/cors.ts";
+import { formatProviderErrorMessage } from "./src/services/errors.ts";
 import { MODEL_LISTS } from "./src/services/modelLists.ts";
 import { readSse } from "./src/services/sse.ts";
 
@@ -78,6 +79,18 @@ const OPENAI_COMPAT_ENDPOINTS: Record<
 };
 
 const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+
+const GEMINI_MODEL_LIST = {
+  url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+  headers: (key: string): Record<string, string> => ({ "x-goog-api-key": key }),
+  pick: (json: unknown): string[] => {
+    const models =
+      (json as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> }).models ?? [];
+    return models
+      .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
+      .map((m) => m.name.replace(/^models\//, ""));
+  },
+};
 
 function validateAttachments(raw: unknown): ValidatedAttachment[] {
   if (!Array.isArray(raw)) return [];
@@ -219,6 +232,7 @@ function extractHttpStatus(err: unknown): number {
   if (err && typeof err === "object") {
     const record = err as Record<string, unknown>;
     if (typeof record.status === "number") return record.status;
+    if (typeof record.statusCode === "number") return record.statusCode;
     if (typeof record.code === "number" && record.code >= 400 && record.code <= 599) {
       return record.code;
     }
@@ -247,18 +261,22 @@ async function createApp() {
   });
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      geminiReady: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
   });
 
   app.post("/api/models/fetch", async (req: Request, res: Response) => {
     const { provider, apiKey } = (req.body || {}) as { provider?: string; apiKey?: string };
-    const key = typeof apiKey === "string" ? apiKey.trim() : "";
+    const userKey = typeof apiKey === "string" ? apiKey.trim() : "";
+    const key = provider === "gemini" ? userKey || process.env.GEMINI_API_KEY?.trim() || "" : userKey;
     if (!provider || !key) {
       return res.status(400).json({ error: "Brak dostawcy lub klucza API." });
     }
 
     try {
-      const source = MODEL_LISTS[provider];
+      const source = provider === "gemini" ? GEMINI_MODEL_LIST : MODEL_LISTS[provider];
       if (!source) return res.json({ models: [] });
       const upstream = await fetch(source.url, {
         headers: source.headers(key),
@@ -291,6 +309,32 @@ async function createApp() {
       return res
         .status(503)
         .json({ error: "Brak połączenia z lokalną Ollamą (localhost:11434)" });
+    }
+  });
+
+  app.get("/api/providers/nvidia-models", async (_req, res) => {
+    try {
+      const upstream = await fetch("https://integrate.api.nvidia.com/v1/models", {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({
+          ok: false,
+          error: `API NVIDIA NIM odpowiedziało błędem (HTTP ${upstream.status}).`,
+          models: [],
+        });
+      }
+      const json = (await upstream.json()) as { data?: Array<{ id: string }> };
+      return res.json({
+        ok: true,
+        models: (json.data ?? []).map((m) => m.id),
+      });
+    } catch {
+      return res.status(503).json({
+        ok: false,
+        error: "Brak połączenia z API NVIDIA NIM.",
+        models: [],
+      });
     }
   });
 
@@ -327,7 +371,10 @@ async function createApp() {
       return res.status(400).json({ error: "Historia rozmowy jest pusta." });
     }
 
-    if (provider !== "ollama" && !userApiKey) {
+    const effectiveKey =
+      provider === "gemini" ? userApiKey || process.env.GEMINI_API_KEY?.trim() || "" : userApiKey;
+
+    if (provider !== "ollama" && !effectiveKey) {
       return res.status(401).json({
         error: `Brak klucza API dla dostawcy ${provider.toUpperCase()}. Dodaj go w ustawieniach kluczy.`,
       });
@@ -349,7 +396,7 @@ async function createApp() {
     try {
       if (provider === "gemini") {
         const ai = new GoogleGenAI({
-          apiKey: userApiKey,
+          apiKey: effectiveKey,
           httpOptions: {
             headers: {
               "User-Agent": "aistudio-build",
@@ -400,7 +447,17 @@ async function createApp() {
 
         for await (const chunk of stream) {
           if (abortController.signal.aborted) break;
-          const text = chunk.text ?? "";
+          const parts = chunk.candidates?.[0]?.content?.parts;
+          let text = "";
+          if (Array.isArray(parts) && parts.length > 0) {
+            for (const part of parts) {
+              if (typeof part.text === "string" && !part.thought) {
+                text += part.text;
+              }
+            }
+          } else if (typeof chunk.text === "string") {
+            text = chunk.text;
+          }
           if (text) {
             emittedChars += text.length;
             sendSseEvent(res, { type: "delta", text });
@@ -535,17 +592,46 @@ async function createApp() {
       }
 
       // OpenAI & OpenAI-compatible providers
+      const isGemma = /\bgemma\b/i.test(modelId);
       const endpoint = OPENAI_COMPAT_ENDPOINTS[provider];
       const compatHistory = history.map(buildOpenAiCompatMessage);
-      const messages = systemPrompt
-        ? [{ role: "system" as const, content: systemPrompt }, ...compatHistory]
-        : compatHistory;
+      let messages: Array<{
+        role: "system" | "user" | "assistant";
+        content:
+          | string
+          | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+      }> = compatHistory;
+
+      if (systemPrompt) {
+        if (isGemma) {
+          const prefix = `[Instrukcja systemowa]\n${systemPrompt}\n\n`;
+          const firstUserIdx = compatHistory.findIndex((m) => m.role === "user");
+          if (firstUserIdx >= 0) {
+            const first = compatHistory[firstUserIdx];
+            const updatedContent =
+              typeof first.content === "string"
+                ? `${prefix}${first.content}`.trim()
+                : first.content.map((part, idx) =>
+                    idx === 0 && part.type === "text"
+                      ? { ...part, text: `${prefix}${part.text}`.trim() }
+                      : part
+                  );
+            messages = compatHistory.map((m, idx) =>
+              idx === firstUserIdx ? { ...m, content: updatedContent } : m
+            );
+          } else {
+            messages = [{ role: "user", content: prefix.trim() }, ...compatHistory];
+          }
+        } else {
+          messages = [{ role: "system" as const, content: systemPrompt }, ...compatHistory];
+        }
+      }
 
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
       if (provider !== "ollama") {
-        headers.Authorization = `Bearer ${userApiKey}`;
+        headers.Authorization = `Bearer ${effectiveKey}`;
       }
       if (provider === "openrouter") {
         const origin = req.get("origin") || process.env.APP_URL || "http://localhost:3000";
@@ -558,7 +644,11 @@ async function createApp() {
         messages,
         stream: true,
       };
-      if (provider === "openai" || provider === "groq" || provider === "openrouter") {
+      if (
+        provider === "openai" ||
+        provider === "groq" ||
+        (provider === "openrouter" && !isGemma)
+      ) {
         payload.stream_options = { include_usage: true };
       }
 
@@ -570,19 +660,11 @@ async function createApp() {
       });
 
       if (!upstream.ok) {
-        const errJson = (await upstream.json().catch(() => ({}))) as {
-          error?: { message?: string };
-          message?: string;
-          detail?: string;
-        };
+        const rawErr = await upstream.text().catch(() => "");
         sendSseEvent(res, {
           type: "error",
           status: upstream.status,
-          message:
-            errJson.error?.message ||
-            errJson.message ||
-            errJson.detail ||
-            `HTTP ${upstream.status}`,
+          message: formatProviderErrorMessage(rawErr, upstream.status),
         });
         return res.end();
       }
@@ -596,12 +678,15 @@ async function createApp() {
       await readSse(
         upstream,
         (event) => {
-          const errObj = event.error as { message?: string; code?: number } | undefined;
+          const errObj = event.error as
+            | { message?: string; code?: number; metadata?: { raw?: string; provider_name?: string } }
+            | undefined;
           if (errObj) {
-            const err = new Error(errObj.message || "Błąd strumienia dostawcy") as Error & {
-              status?: number;
-            };
-            err.status = typeof errObj.code === "number" ? errObj.code : 429;
+            const status = typeof errObj.code === "number" ? errObj.code : 429;
+            const err = new Error(
+              formatProviderErrorMessage(JSON.stringify({ error: errObj }), status)
+            ) as Error & { status?: number };
+            err.status = status;
             throw err;
           }
           const choices = event.choices as
@@ -660,7 +745,8 @@ async function createApp() {
         return res.end();
       }
       const status = extractHttpStatus(err);
-      const message = err instanceof Error ? err.message : "Nieznany błąd po stronie serwera";
+      const rawMessage = err instanceof Error ? err.message : "Nieznany błąd po stronie serwera";
+      const message = formatProviderErrorMessage(rawMessage, status);
       sendSseEvent(res, { type: "error", status, message });
       return res.end();
     }

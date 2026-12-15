@@ -5,7 +5,7 @@ import { getFileContent, getStoredGitHubToken } from "../services/githubService"
 import { formatBytes } from "../utils/attachments";
 import { estimateThreadContextTokens, formatContextTokensLabel } from "../utils/chat";
 import { saveSystemPrompt } from "../utils/storage";
-import { PaidBadge } from "./Bits";
+import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
 import { ModelPicker } from "./ModelPicker";
 import { useDismiss } from "./useDismiss";
 
@@ -16,7 +16,7 @@ export function Composer({ app }: { app: AppController }) {
   const {
     prompt, setPrompt, isBusy, abortRef, textareaRef, fileInputRef, messages, systemPrompt, setSystemPrompt,
     pendingAttachments, setPendingAttachments, isDraggingOver, setIsDraggingOver, attachmentNotice, setAttachmentNotice,
-    compareMode, setCompareMode, compareModelIds, readyModels, handleToggleCompareModel, currentModel,
+    compareMode, setCompareMode, compareModelIds, readyModels, modelIssues, handleToggleCompareModel, currentModel,
     systemPromptOpen, setSystemPromptOpen, allPresets, presetTitleDraft, setPresetTitleDraft,
     handleApplyPreset, handleSavePreset, handleDeletePreset, scheduleCloudPrefSync,
     selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen,
@@ -88,6 +88,8 @@ export function Composer({ app }: { app: AppController }) {
               >
                 {m.name}
                 <PaidBadge model={m} />
+                <FreeBadge model={m} />
+                <BrokenBadge reason={modelIssues[m.id]} />
               </button>
             ))}
           </div>

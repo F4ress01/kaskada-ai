@@ -2,7 +2,12 @@ import type { ApiHistoryItem, ApiKeys, ModelConfig, ProviderType, SwitchMode } f
 import { classifyProviderError, TEMPORARY_COOLDOWN_MS } from "./errors";
 import { isAbortError, streamFromModel } from "./providers";
 
-export function hasKeyForProvider(provider: ProviderType, keys: ApiKeys): boolean {
+export function hasKeyForProvider(
+  provider: ProviderType,
+  keys: ApiKeys,
+  serverGeminiReady = false
+): boolean {
+  if (provider === "gemini" && serverGeminiReady) return true;
   if (provider === "ollama") return keys.ollamaEnabled;
   return keys[provider].trim().length > 4;
 }
@@ -13,32 +18,51 @@ export function isExhausted(model: ModelConfig, now = Date.now()): boolean {
   return !(typeof model.retryAt === "number" && now >= model.retryAt);
 }
 
-export function isModelReady(model: ModelConfig, keys: ApiKeys): boolean {
-  return model.enabled && !isExhausted(model) && hasKeyForProvider(model.provider, keys);
+export function isModelReady(
+  model: ModelConfig,
+  keys: ApiKeys,
+  serverGeminiReady = false,
+  brokenModelIds?: ReadonlySet<string>
+): boolean {
+  return (
+    model.enabled &&
+    !isExhausted(model) &&
+    !brokenModelIds?.has(model.id) &&
+    hasKeyForProvider(model.provider, keys, serverGeminiReady)
+  );
 }
 
-export function getNextAvailableModel(list: ModelConfig[], keys: ApiKeys): ModelConfig | null {
-  return list.find((m) => isModelReady(m, keys)) ?? null;
+export function getNextAvailableModel(
+  list: ModelConfig[],
+  keys: ApiKeys,
+  serverGeminiReady = false,
+  brokenModelIds?: ReadonlySet<string>
+): ModelConfig | null {
+  return list.find((m) => isModelReady(m, keys, serverGeminiReady, brokenModelIds)) ?? null;
 }
 
 export function resolveActiveModel(
   list: ModelConfig[],
   keys: ApiKeys,
   switchMode: SwitchMode,
-  selectedModelId: string | null
+  selectedModelId: string | null,
+  serverGeminiReady = false,
+  brokenModelIds?: ReadonlySet<string>
 ): ModelConfig | null {
   if (switchMode === "manual" && selectedModelId) {
     const chosen = list.find((m) => m.id === selectedModelId);
-    if (chosen && isModelReady(chosen, keys)) {
+    if (chosen && isModelReady(chosen, keys, serverGeminiReady, brokenModelIds)) {
       return chosen;
     }
   }
-  return getNextAvailableModel(list, keys);
+  return getNextAvailableModel(list, keys, serverGeminiReady, brokenModelIds);
 }
 
 export interface RunCascadeOptions {
   list: ModelConfig[];
   keys: ApiKeys;
+  serverGeminiReady?: boolean;
+  brokenModelIds?: ReadonlySet<string>;
   switchMode: SwitchMode;
   selectedModelId: string | null;
   history: ApiHistoryItem[];
@@ -56,6 +80,7 @@ export interface RunCascadeOptions {
   }) => void;
   onSwitch: (notice: string) => void;
   onError: (message: string) => void;
+  onModelError?: (model: ModelConfig, err: unknown, message: string) => void;
   onAborted: (partialText: string, model: ModelConfig) => void;
   onModelsMutated: (updatedList: ModelConfig[]) => void;
 }
@@ -63,6 +88,8 @@ export interface RunCascadeOptions {
 export async function runCascade({
   list,
   keys,
+  serverGeminiReady = false,
+  brokenModelIds,
   switchMode,
   selectedModelId,
   history,
@@ -73,11 +100,19 @@ export async function runCascade({
   onSuccess,
   onSwitch,
   onError,
+  onModelError,
   onAborted,
   onModelsMutated,
 }: RunCascadeOptions): Promise<void> {
   const workingList = list.map((m) => ({ ...m }));
-  let model = resolveActiveModel(workingList, keys, switchMode, selectedModelId);
+  let model = resolveActiveModel(
+    workingList,
+    keys,
+    switchMode,
+    selectedModelId,
+    serverGeminiReady,
+    brokenModelIds
+  );
 
   while (model) {
     onModelStart(model);
@@ -124,6 +159,7 @@ export async function runCascade({
       }
 
       const message = err instanceof Error ? err.message : "Nieznany błąd";
+      onModelError?.(model, err, message);
 
       const failure = classifyProviderError(err);
       if (switchMode === "cascade" && !lastPartial && failure) {
@@ -132,7 +168,7 @@ export async function runCascade({
         if (failure === "temporary") model.retryAt = Date.now() + TEMPORARY_COOLDOWN_MS;
         else delete model.retryAt;
         onModelsMutated(workingList);
-        const next = getNextAvailableModel(workingList, keys);
+        const next = getNextAvailableModel(workingList, keys, serverGeminiReady, brokenModelIds);
         if (next) {
           onSwitch(`${model.name} osiągnął limit lub jest niedostępny. Przełączam na ${next.name}.`);
           model = next;

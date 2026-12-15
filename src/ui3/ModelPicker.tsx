@@ -6,14 +6,15 @@ import type { AppController } from "../hooks/useAppController";
 import type { ModelConfig } from "../types";
 import { createCustomModel, swapModels } from "../utils/models";
 import { monthKey } from "../utils/usage";
-import { FreeBadge, PaidBadge } from "./Bits";
+import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
 import { useDismiss } from "./useDismiss";
 
 export function ModelPicker({ app }: { app: AppController }) {
   const {
-    models, setModels, keys, currentModel, switchMode, setSwitchMode, isBusy, usage,
-    modelMenuOpen, setModelMenuOpen, scheduleCloudPrefSync, handleSelectModel,
-    handleUnlockModel, handleFetchModels, openAccountSettings,
+    models, setModels, keys, serverGeminiReady, modelIssues, brokenModelIds, currentModel,
+    switchMode, setSwitchMode, isBusy, usage, modelMenuOpen, setModelMenuOpen,
+    scheduleCloudPrefSync, handleSelectModel, handleUnlockModel, handleFetchModels,
+    openAccountSettings, showToast,
   } = app;
   const ref = useRef<HTMLDivElement | null>(null);
   const [advanced, setAdvanced] = useState(false);
@@ -24,7 +25,8 @@ export function ModelPicker({ app }: { app: AppController }) {
   const auto = switchMode === "cascade";
 
   const row = (m: ModelConfig) => {
-    const hasKey = hasKeyForProvider(m.provider, keys);
+    const hasKey = hasKeyForProvider(m.provider, keys, serverGeminiReady);
+    const brokenReason = modelIssues[m.id];
     const limited = hasKey && isExhausted(m);
     const active = currentModel?.id === m.id;
     return (
@@ -33,7 +35,12 @@ export function ModelPicker({ app }: { app: AppController }) {
           type="button"
           className="k-pick-main"
           disabled={isBusy}
+          title={brokenReason}
           onClick={() => {
+            if (brokenReason) {
+              showToast(`${m.name}: ${brokenReason}`, "warn");
+              return;
+            }
             if (!hasKey) {
               close();
               openAccountSettings("keys");
@@ -43,8 +50,11 @@ export function ModelPicker({ app }: { app: AppController }) {
           <span className="k-pick-name">{m.name}</span>
           <PaidBadge model={m} />
           <FreeBadge model={m} />
+          <BrokenBadge reason={brokenReason} />
           <span className="k-pick-state">
-            {!hasKey ? (
+            {brokenReason ? (
+              active ? <Check size={14} /> : null
+            ) : !hasKey ? (
               <>
                 <KeyRound size={12} /> dodaj klucz
               </>
@@ -55,7 +65,7 @@ export function ModelPicker({ app }: { app: AppController }) {
             ) : null}
           </span>
         </button>
-        {limited && (
+        {!brokenReason && limited && (
           <button type="button" className="k-link" onClick={() => handleUnlockModel(m.id)}>
             Odblokuj
           </button>
@@ -76,6 +86,8 @@ export function ModelPicker({ app }: { app: AppController }) {
       >
         <span className="k-chip-name">{currentModel ? currentModel.name : "Wybierz model"}</span>
         {currentModel && <PaidBadge model={currentModel} />}
+        {currentModel && <FreeBadge model={currentModel} />}
+        {currentModel && <BrokenBadge reason={modelIssues[currentModel.id]} />}
         <ChevronDown size={14} />
       </button>
 
@@ -124,6 +136,9 @@ export function ModelPicker({ app }: { app: AppController }) {
               disabled={isBusy}
               models={models}
               keys={keys}
+              serverGeminiReady={serverGeminiReady}
+              modelIssues={modelIssues}
+              brokenModelIds={brokenModelIds}
               currentModelId={currentModel?.id ?? null}
               switchMode={switchMode}
               onChangeSwitchMode={(mode) => {

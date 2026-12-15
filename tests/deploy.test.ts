@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildApiUrl, isStaticPagesHostWithoutApi, normalizeApiBaseUrl } from "../src/services/apiBase";
+import { buildApiUrl, normalizeApiBaseUrl } from "../src/services/apiBase";
 import { isOriginAllowed, parseAllowedOrigins } from "../src/services/cors";
 
 test("normalizeApiBaseUrl i buildApiUrl poprawnie łączą adresy API", () => {
@@ -11,12 +11,6 @@ test("normalizeApiBaseUrl i buildApiUrl poprawnie łączą adresy API", () => {
     buildApiUrl("api/chat/stream", "https://api.example.com/"),
     "https://api.example.com/api/chat/stream"
   );
-});
-
-test("isStaticPagesHostWithoutApi wykrywa GitHub Pages bez skonfigurowanego API", () => {
-  assert.equal(isStaticPagesHostWithoutApi("f4ress01.github.io", ""), false);
-  assert.equal(isStaticPagesHostWithoutApi("f4ress01.github.io", "https://api.example.com"), false);
-  assert.equal(isStaticPagesHostWithoutApi("localhost", ""), false);
 });
 
 test("CORS domyślnie akceptuje GitHub Pages, localhost i APP_URL", () => {

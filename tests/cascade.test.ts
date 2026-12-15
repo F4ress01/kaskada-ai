@@ -36,8 +36,8 @@ async function run(list: ModelConfig[]) {
 
 test("błąd 429 w strumieniu przełącza na kolejny model", async () => {
   replies = [
-    sse({ type: "error", status: 429, message: "rate limit" }),
-    sse({ type: "delta", text: "działa" }, { type: "done" }),
+    new Response(JSON.stringify({ error: { message: "rate limit" } }), { status: 429, headers: { "content-type": "application/json" } }),
+    sse({ choices: [{ delta: { content: "działa" }, finish_reason: "stop" }] }),
   ];
   const log = await run([model("a"), model("b")]);
   assert.deepEqual(log.started, ["a", "b"]);
@@ -53,7 +53,7 @@ test("urwany strumień nie jest sukcesem", async () => {
 });
 
 test("ucięta odpowiedź dostaje ostrzeżenie", async () => {
-  replies = [sse({ type: "delta", text: "pół" }, { type: "done", truncated: true })];
+  replies = [sse({ choices: [{ delta: { content: "pół" }, finish_reason: "length" }] })];
   assert.match((await run([model("a")])).reply, /ucięta/);
 });
 

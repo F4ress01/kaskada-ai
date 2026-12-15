@@ -17,7 +17,3 @@ export function buildApiUrl(path: string, baseOverride?: string): string {
   const base = baseOverride !== undefined ? normalizeApiBaseUrl(baseOverride) : getConfiguredApiBaseUrl();
   return `${base}${normalizedPath}`;
 }
-
-export function isStaticPagesHostWithoutApi(hostname: string, apiBase: string): boolean {
-  return false;
-}

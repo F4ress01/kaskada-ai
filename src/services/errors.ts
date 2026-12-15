@@ -7,7 +7,8 @@ export class ProviderApiError extends Error {
   }
 }
 
-const TEMPORARY_STATUSES = new Set([429, 502, 503, 529]);
+// 0 = brak połączenia z dostawcą (sieć/CORS) — model wraca do kaskady po czasie.
+const TEMPORARY_STATUSES = new Set([0, 429, 502, 503, 529]);
 const UNAVAILABLE_STATUSES = new Set([402, 404, 410]);
 const TEMPORARY_RE = /\brate[ _-]?limit|too many requests|\boverloaded\b|temporarily unavailable/i;
 const QUOTA_RE =

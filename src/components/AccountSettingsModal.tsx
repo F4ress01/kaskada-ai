@@ -245,7 +245,7 @@ export function AccountSettingsModal({
 }: AccountSettingsModalProps) {
   const [section, setSection] = useState<AccountSettingsSection>(initialSection);
   const [uiVersion, setUiVersion] = useState<UiVersion>(
-    () => (document.documentElement.dataset.ui === "classic" ? "classic" : "v2")
+    () => (document.documentElement.dataset.ui === "classic" ? "classic" : "new")
   );
   const chooseUi = (v: UiVersion) => {
     saveUiVersion(v);
@@ -1005,11 +1005,11 @@ export function AccountSettingsModal({
                 <div>
                   <strong>Wygląd interfejsu</strong>
                   <div className="settings-row-sub">
-                    Nowy wygląd jest domyślny. Jeśli coś Ci w nim nie pasuje, wróć do klasycznego — działa od razu.
+                    Nowy interfejs jest domyślny. Jeśli Ci nie odpowiada, wróć do klasycznego — zmiana działa od razu.
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <button type="button" className={`btn btn-sm ${uiVersion === "v2" ? "btn-primary" : ""}`} aria-pressed={uiVersion === "v2"} onClick={() => chooseUi("v2")}>
+                  <button type="button" className={`btn btn-sm ${uiVersion === "new" ? "btn-primary" : ""}`} aria-pressed={uiVersion === "new"} onClick={() => chooseUi("new")}>
                     <span>Nowy</span>
                   </button>
                   <button type="button" className={`btn btn-sm ${uiVersion === "classic" ? "btn-primary" : ""}`} aria-pressed={uiVersion === "classic"} onClick={() => chooseUi("classic")}>

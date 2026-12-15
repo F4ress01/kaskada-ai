@@ -123,11 +123,25 @@ test("model bez wizji dostaje adnotację zamiast obrazu", () => {
 import { applyUiVersion, readUiVersion } from "../src/utils/uiVersion";
 
 test("wygląd: domyślnie nowy, klasyczny tylko po jawnym wyborze, błąd storage nie psuje startu", () => {
-  assert.equal(readUiVersion(null), "v2");
-  assert.equal(readUiVersion({ getItem: () => null }), "v2");
+  assert.equal(readUiVersion(null), "new");
+  assert.equal(readUiVersion({ getItem: () => null }), "new");
   assert.equal(readUiVersion({ getItem: () => "classic" }), "classic");
-  assert.equal(readUiVersion({ getItem: () => { throw new Error("blocked"); } }), "v2");
+  assert.equal(readUiVersion({ getItem: () => { throw new Error("blocked"); } }), "new");
   const root = { dataset: {} } as unknown as HTMLElement;
   applyUiVersion("classic", root);
   assert.equal(root.dataset.ui, "classic");
+});
+
+import { modelAccess } from "../src/ui3/pricing";
+
+test("oznaczenie płatnych modeli: cennik, dostawca i modele darmowe", () => {
+  const m = (o: object) => ({ provider: "groq" as const, isFree: undefined, inputPer1MUsd: null, outputPer1MUsd: null, ...o });
+  assert.equal(modelAccess(m({ provider: "openai" })), "paid");
+  assert.equal(modelAccess(m({ provider: "anthropic" })), "paid");
+  assert.equal(modelAccess(m({ provider: "gemini", inputPer1MUsd: 1.5, outputPer1MUsd: 7.5 })), "paid");
+  assert.equal(modelAccess(m({ provider: "openrouter", inputPer1MUsd: 0, outputPer1MUsd: 0 })), "free");
+  assert.equal(modelAccess(m({ provider: "openrouter", isFree: true })), "free");
+  assert.equal(modelAccess(m({ provider: "ollama" })), "free");
+  assert.equal(modelAccess(m({ provider: "groq" })), "unknown");
+  for (const d of DEFAULT_MODELS.filter((x) => ["openai", "anthropic"].includes(x.provider))) assert.equal(modelAccess(d), "paid", d.id);
 });

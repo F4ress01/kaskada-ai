@@ -7,6 +7,8 @@ import { Sidebar } from "./components/chat/Sidebar";
 import { TopBar } from "./components/chat/TopBar";
 import { ChatStage } from "./components/chat/ChatStage";
 import { HomePage } from "./components/HomePage";
+import { Shell } from "./ui3/Shell";
+import { useUiVersion } from "./utils/uiVersion";
 
 const AccountSettingsModal = lazy(() =>
   import("./components/AccountSettingsModal").then((m) => ({ default: m.AccountSettingsModal }))
@@ -17,6 +19,7 @@ const GitHubManagerModal = lazy(() =>
 
 export function App() {
   const app = useAppController();
+  const ui = useUiVersion();
   const {
     viewMode,
     setViewMode,
@@ -82,7 +85,9 @@ export function App() {
 
   return (
     <RepoFileContext.Provider value={repoFileContextValue}>
-      {viewMode === "home" ? (
+      {ui === "new" ? (
+        <Shell app={app} />
+      ) : viewMode === "home" ? (
         <HomePage app={app} />
       ) : (
         <div

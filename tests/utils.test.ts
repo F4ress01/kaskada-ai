@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createBackup, parseBackup, restoreBackup } from "../src/utils/backup";
 import { collapseDiff, diffLines } from "../src/utils/diff";
 import { mergeSavedModels, swapModels } from "../src/utils/models";
 import { claimLocalData, clampAttachmentText, clearUserData } from "../src/utils/storage";
@@ -54,4 +55,67 @@ test("ucięty tekst mieści się w limicie i ma znacznik", () => {
 test("licznik miesięczny sumuje koszty i odpowiedzi bez cennika", () => {
   const ledger = addUsage(addUsage({}, 0.5, 10, "2026-12"), null, 5, "2026-12");
   assert.deepEqual(ledger["2026-12"], { usd: 0.5, tokens: 15, responses: 2, unpriced: 1 });
+});
+
+
+function fakeStorage(init: Record<string, string>): Storage {
+  const map = new Map(Object.entries(init));
+  return {
+    get length() { return map.size; },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => [...map.keys()][i] ?? null,
+    removeItem: (k: string) => void map.delete(k),
+    setItem: (k: string, v: string) => void map.set(k, v),
+    ...Object.fromEntries(map),
+  } as unknown as Storage;
+}
+
+test("kopia zapasowa domyślnie pomija klucze i token, a import odrzuca obce pliki", () => {
+  const st = fakeStorage({
+    cascade_ts_threads_v1: "[1]",
+    cascade_ts_api_keys_v2: "{\"openai\":\"sk\"}",
+    kaskada_github_token: "ghp",
+    cascade_data_owner_v1: "uid",
+    inny_klucz: "x",
+  });
+  const safe = createBackup(st, false);
+  assert.deepEqual(Object.keys(safe.data), ["cascade_ts_threads_v1"]);
+  const full = createBackup(st, true);
+  assert.deepEqual(Object.keys(full.data).sort(), ["cascade_ts_api_keys_v2", "cascade_ts_threads_v1", "kaskada_github_token"]);
+
+  const target = fakeStorage({});
+  const parsed = parseBackup(JSON.stringify({ ...full, data: { ...full.data, evil_key: "1", cascade_data_owner_v1: "hack" } }));
+  assert.equal(restoreBackup(target, parsed), 3);
+  assert.equal(target.getItem("evil_key"), null);
+  assert.equal(target.getItem("cascade_data_owner_v1"), null);
+  assert.throws(() => parseBackup("{\"a\":1}"), /kopii zapasowej/);
+  assert.throws(() => parseBackup("nie json"), /JSON/);
+});
+
+import { calculateMessageCostUsd } from "../src/utils/cost";
+import { DEFAULT_MODELS } from "../src/data/models";
+import { buildOpenAiMessages, IMAGE_SKIPPED_NOTE } from "../src/services/directProviders";
+
+test("koszt Claude Haiku 5.5 uwzględnia wyższą stawkę dla promptu powyżej 100 tys. tokenów", () => {
+  const haiku = DEFAULT_MODELS.find((m) => m.id === "claude-haiku-5-5")!;
+  const meta = (inputTokens: number) => ({ modelName: "h", provider: "anthropic" as const, tokens: null, inputTokens, outputTokens: 1_000_000, ms: 0 });
+  assert.equal(calculateMessageCostUsd(meta(1_000_000 / 10), haiku)!.toFixed(4), (0.01 + 0.5).toFixed(4));
+  assert.equal(calculateMessageCostUsd(meta(100_001), haiku)!.toFixed(4), ((100_001 / 1e6) * 0.5 + 2.5).toFixed(4));
+});
+
+test("każdy płatny model domyślny ma cennik, a modele tekstowe są oznaczone", () => {
+  for (const m of DEFAULT_MODELS.filter((m) => ["openai", "anthropic", "gemini"].includes(m.provider))) {
+    assert.equal(typeof m.inputPer1MUsd, "number", m.id);
+    assert.equal(typeof m.outputPer1MUsd, "number", m.id);
+  }
+  assert.equal(DEFAULT_MODELS.find((m) => m.id === "openai/gpt-oss-120b")?.vision, false);
+});
+
+test("model bez wizji dostaje adnotację zamiast obrazu", () => {
+  const history = [{ role: "user" as const, content: "co to?", attachments: [{ id: "i", kind: "image" as const, name: "a.png", mimeType: "image/png", size: 1, dataUrl: "data:image/png;base64,AAAA" }] }];
+  assert.match(JSON.stringify(buildOpenAiMessages(history, "", true)), /image_url/);
+  const text = JSON.stringify(buildOpenAiMessages(history, "", false));
+  assert.doesNotMatch(text, /image_url/);
+  assert.ok(text.includes(IMAGE_SKIPPED_NOTE.slice(0, 20)));
 });

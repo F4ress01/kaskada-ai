@@ -38,10 +38,14 @@ export function calculateMessageCostUsd(
     return null;
   }
 
-  return (
-    (meta.inputTokens / 1_000_000) * model.inputPer1MUsd +
-    (meta.outputTokens / 1_000_000) * model.outputPer1MUsd
-  );
+  const long =
+    typeof model.longPromptTokens === "number" &&
+    typeof model.longInputPer1MUsd === "number" &&
+    typeof model.longOutputPer1MUsd === "number" &&
+    meta.inputTokens > model.longPromptTokens;
+  const inputRate = long ? (model.longInputPer1MUsd as number) : model.inputPer1MUsd;
+  const outputRate = long ? (model.longOutputPer1MUsd as number) : model.outputPer1MUsd;
+  return (meta.inputTokens / 1_000_000) * inputRate + (meta.outputTokens / 1_000_000) * outputRate;
 }
 
 export function formatUsdPln(usd: number): string {

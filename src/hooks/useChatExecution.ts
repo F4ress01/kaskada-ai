@@ -543,7 +543,11 @@ Zasady:
 
     setPrompt("");
     setPendingAttachments([]);
-    setAttachmentNotice("");
+    setAttachmentNotice(
+      !compareMode && currentModel?.vision === false && attachmentsToSend.some((a) => a.kind === "image")
+        ? `${currentModel.name} nie obsługuje obrazów — obraz zostanie pominięty. Wybierz model z wizją (np. GPT, Claude, Gemini).`
+        : ""
+    );
     setModelMenuOpen(false);
     setRetryMenuMsgId(null);
     if (textareaRef.current) textareaRef.current.style.height = "auto";

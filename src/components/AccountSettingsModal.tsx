@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { createBackup, downloadBackup, parseBackup, restoreBackup } from "../utils/backup";
 import type { User } from "firebase/auth";
 import {
   Camera,
@@ -242,6 +243,29 @@ export function AccountSettingsModal({
   onOpenGithubManager,
 }: AccountSettingsModalProps) {
   const [section, setSection] = useState<AccountSettingsSection>(initialSection);
+  const [backupSecrets, setBackupSecrets] = useState(false);
+  const [backupNotice, setBackupNotice] = useState("");
+
+  const handleExportBackup = () => {
+    downloadBackup(createBackup(localStorage, backupSecrets));
+    setBackupNotice(backupSecrets ? "Wyeksportowano razem z kluczami — przechowuj plik ostrożnie." : "Wyeksportowano bez kluczy API.");
+  };
+
+  const handleImportBackup = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const backup = parseBackup(await file.text());
+      const n = Object.keys(backup.data).length;
+      if (!window.confirm(`Wczytać ${n} pozycji z kopii (${backup.exportedAt.slice(0, 10)})? Zastąpi to bieżące rozmowy i ustawienia, a strona się przeładuje.`)) return;
+      restoreBackup(localStorage, backup);
+      window.location.reload();
+    } catch (err) {
+      setBackupNotice(err instanceof Error ? err.message : "Nie udało się wczytać kopii.");
+    }
+  };
+
   const [keyGroupTab, setKeyGroupTab] = useState<"primary" | "secondary">("primary");
   const [draft, setDraft] = useState<ApiKeys>(initialKeys);
   const [ollamaStatus, setOllamaStatus] = useState("");
@@ -964,6 +988,31 @@ export function AccountSettingsModal({
                     <Sun size={12} />
                     <span>Jasny</span>
                   </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section">
+              <div className="settings-row-between">
+                <div>
+                  <strong>Kopia zapasowa</strong>
+                  <div className="settings-row-sub">
+                    Zapisz rozmowy i ustawienia do pliku albo wczytaj je z pliku. Klucze API i token GitHub są pomijane, chyba że zaznaczysz opcję.
+                  </div>
+                  <label className="settings-row-sub" style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 6 }}>
+                    <input type="checkbox" checked={backupSecrets} onChange={(e) => setBackupSecrets(e.target.checked)} />
+                    <span>Dołącz klucze API i token (plik będzie wrażliwy)</span>
+                  </label>
+                  {backupNotice && <div className="settings-row-sub" role="status">{backupNotice}</div>}
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="button" className="btn btn-sm" onClick={handleExportBackup}>
+                    <span>Eksportuj</span>
+                  </button>
+                  <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+                    <span>Importuj</span>
+                    <input type="file" accept="application/json,.json" hidden onChange={handleImportBackup} />
+                  </label>
                 </div>
               </div>
             </div>

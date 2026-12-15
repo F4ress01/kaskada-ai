@@ -13,9 +13,10 @@ test("normalizeApiBaseUrl i buildApiUrl poprawnie łączą adresy API", () => {
   );
 });
 
-test("CORS domyślnie akceptuje GitHub Pages, localhost i APP_URL", () => {
+test("CORS domyślnie akceptuje localhost i APP_URL (bez dzikiej karty *.github.io)", () => {
   const emptyList = parseAllowedOrigins("");
-  assert.equal(isOriginAllowed("https://f4ress01.github.io", emptyList), true);
+  assert.equal(isOriginAllowed("https://f4ress01.github.io", emptyList), false);
+  assert.equal(isOriginAllowed("https://inny.github.io", emptyList), false);
   assert.equal(isOriginAllowed("http://localhost:3000", emptyList), true);
   assert.equal(
     isOriginAllowed("https://custom-host.run.app", emptyList, "https://custom-host.run.app/app"),

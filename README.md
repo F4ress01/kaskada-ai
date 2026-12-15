@@ -29,7 +29,7 @@ Aplikacja nie wymaga własnego backendu: przeglądarka łączy się wprost z dos
 1. **GitHub Pages (`.github/workflows/pages.yml`)**: w **Settings → Pages → Source** wybierz **GitHub Actions**. Workflow sam ustawia `VITE_BASE_PATH` według nazwy repozytorium i buduje stronę po pushu na `main`/`master`.
 2. **Firebase Console**: w **Authentication → Settings → Authorized domains** dodaj `twoj-login.github.io`, włącz metody logowania i wdróż `firestore.rules`.
 3. **Ollama**: uruchom ją z `OLLAMA_ORIGINS="*"`. Chrome i Firefox pozwalają stronie https łączyć się z `localhost`, Safari nie.
-4. **NVIDIA**: jej API blokuje zapytania z przeglądarki (CORS). Aby go używać, uruchom `server.ts` na dowolnym hostingu Node.js i ustaw zmienną Actions `VITE_API_BASE_URL` na jego adres (opcjonalnie `CORS_ORIGIN` na serwerze). Proxy jest używane tylko wtedy, gdy bezpośrednie połączenie z dostawcą się nie powiedzie.
+4. **NVIDIA**: jej API blokuje zapytania z przeglądarki (CORS). Aby go używać, uruchom `server.ts` na dowolnym hostingu Node.js i ustaw zmienną Actions `VITE_API_BASE_URL` na jego adres, a na serwerze `CORS_ORIGIN=https://twoj-login.github.io` (domyślnie serwer przyjmuje tylko localhost i `APP_URL`). Proxy jest używane tylko wtedy, gdy bezpośrednie połączenie z dostawcą się nie powiedzie.
 
 ## Firebase
 

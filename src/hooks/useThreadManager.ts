@@ -126,7 +126,7 @@ export function useThreadManager({
     setRetryMenuMsgId(null);
     setEditingMsgId(null);
     setRenamingState(null);
-    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
       setSidebarOpen(false);
     }
 
@@ -165,7 +165,7 @@ export function useThreadManager({
     setRetryMenuMsgId(null);
     setEditingMsgId(null);
     setRenamingState(null);
-    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
       setSidebarOpen(false);
     }
     setTimeout(() => textareaRef.current?.focus(), 20);

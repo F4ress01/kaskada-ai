@@ -42,6 +42,7 @@ export default defineConfig(() => {
           codeSplitting: {
             groups: [
               { name: 'firebase', test: /node_modules[\\/](@firebase|firebase)[\\/]/ },
+              { name: 'sucrase', test: /node_modules[\\/]sucrase[\\/]/ },
               { name: 'vendor', test: /node_modules[\\/]/ },
             ],
           },

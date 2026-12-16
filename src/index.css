@@ -2445,6 +2445,10 @@ a:focus-visible {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   background: transparent;
   color: var(--text);
   border: 1px solid var(--border-strong);

@@ -20,8 +20,8 @@ test("isTestCode wykrywa testy JS/TS/JSX/TSX i ignoruje zwykły HTML/JSON", () =
   assert.equal(isTestCode("json", `{"test": "expect(1)"}`), false);
 });
 
-test("transpileRunnableCode kompiluje TypeScript, JSX oraz importy ESM", () => {
-  const tsRes = transpileRunnableCode(
+test("transpileRunnableCode kompiluje TypeScript, JSX oraz importy ESM", async () => {
+  const tsRes = await transpileRunnableCode(
     "ts",
     `
     import { expect, test } from "vitest";
@@ -34,10 +34,10 @@ test("transpileRunnableCode kompiluje TypeScript, JSX oraz importy ESM", () => {
   assert.ok(!tsRes.js.includes("interface User"));
   assert.match(tsRes.js, /require\(["']vitest["']\)/);
 
-  const jsxRes = transpileRunnableCode("tsx", `const el = <div className="x">Hello</div>;`);
+  const jsxRes = await transpileRunnableCode("tsx", `const el = <div className="x">Hello</div>;`);
   assert.equal(jsxRes.error, undefined);
   assert.match(jsxRes.js, /React\.createElement/);
 
-  const badRes = transpileRunnableCode("ts", `const x: = ;`);
+  const badRes = await transpileRunnableCode("ts", `const x: = ;`);
   assert.ok(badRes.error && badRes.error.length > 0);
 });

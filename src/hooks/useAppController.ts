@@ -87,7 +87,7 @@ export function useAppController() {
   const [toast, setToast] = useState<ToastItem | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth > 900 : true
+    typeof window !== "undefined" ? window.innerWidth > 760 : true
   );
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -468,7 +468,7 @@ export function useAppController() {
     }
   }, [lastMessageStreamKey]);
 
-  // Globalne skróty klawiszowe: Escape, Ctrl/Cmd+K (szukaj rozmów), Ctrl/Cmd+Shift+O (nowy czat)
+  // Globalne skróty klawiszowe: Escape, Ctrl/Cmd+K (szukaj rozmów), Ctrl/Cmd+Shift+O (nowy czat), / (pole wiadomości)
   useEffect(() => {
     const onGlobalKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -498,6 +498,17 @@ export function useAppController() {
           setRepoFilesPickerOpen(false);
         }
         return;
+      }
+
+      // "/" — szybkie przejście do pola wiadomości (poza polami tekstowymi i oknami dialogowymi).
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !accountSettingsOpen && !githubModalOpen) {
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !el?.isContentEditable && textareaRef.current) {
+          e.preventDefault();
+          textareaRef.current.focus();
+          return;
+        }
       }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {

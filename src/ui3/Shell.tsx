@@ -5,6 +5,7 @@ import type { AppController } from "../hooks/useAppController";
 import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
 import { Rail } from "./Rail";
+import { useMenuFlip } from "./useMenuFlip";
 import { useDismiss } from "./useDismiss";
 
 const STARTERS = [
@@ -119,6 +120,7 @@ function Welcome({ app }: { app: AppController }) {
 }
 
 export function Shell({ app }: { app: AppController }) {
+  useMenuFlip();
   const { sidebarOpen, setSidebarOpen, activeArtifact, setActiveArtifact, theme, messages, activeThread, loadingThreadMessagesId, activeThreadId } = app;
   const [resizing, setResizing] = useState(false);
   const loading = activeThread !== null && loadingThreadMessagesId !== null && loadingThreadMessagesId === activeThreadId && messages.length === 0;

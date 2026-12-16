@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildApiUrl, normalizeApiBaseUrl } from "../src/services/apiBase";
+import { buildApiUrl, normalizeApiBaseUrl, shouldProbeBackend } from "../src/services/apiBase";
 import { isOriginAllowed, parseAllowedOrigins } from "../src/services/cors";
 
 test("normalizeApiBaseUrl i buildApiUrl poprawnie łączą adresy API", () => {
@@ -31,4 +31,11 @@ test("CORS obsługuje jawne listy domen i znak *", () => {
   assert.equal(isOriginAllowed("https://f4ress01.github.io", explicit), true);
   assert.equal(isOriginAllowed("https://other.github.io", explicit), false);
   assert.equal(isOriginAllowed("https://any.example.org", parseAllowedOrigins("*")), true);
+});
+
+test("shouldProbeBackend pomija zapytanie o /api/health na hostingu statycznym", () => {
+  assert.equal(shouldProbeBackend("f4ress01.github.io"), false);
+  assert.equal(shouldProbeBackend("app.pages.dev"), false);
+  assert.equal(shouldProbeBackend("localhost"), true);
+  assert.equal(shouldProbeBackend("kaskada.example.com"), true);
 });

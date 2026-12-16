@@ -1,15 +1,9 @@
 import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { Check, Info, AlertTriangle, X } from "lucide-react";
 import { RepoFileContext } from "./components/RepoFileContext";
-import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { useAppController } from "./hooks/useAppController";
-import { Sidebar } from "./components/chat/Sidebar";
-import { TopBar } from "./components/chat/TopBar";
-import { ChatStage } from "./components/chat/ChatStage";
-import { HomePage } from "./components/HomePage";
 import { Shell } from "./ui3/Shell";
 import { saveActiveGithubRepo } from "./utils/storage";
-import { useUiVersion } from "./utils/uiVersion";
 
 const AccountSettingsModal = lazy(() =>
   import("./components/AccountSettingsModal").then((m) => ({ default: m.AccountSettingsModal }))
@@ -20,7 +14,6 @@ const GitHubManagerModal = lazy(() =>
 
 export function App() {
   const app = useAppController();
-  const ui = useUiVersion();
   const {
     viewMode,
     setViewMode,
@@ -70,8 +63,6 @@ export function App() {
     handleSignOut,
   } = app;
 
-  const [resizingArtifact, setResizingArtifact] = useState(false);
-
   const repoFileContextValue = useMemo(
     () => ({
       addRepoFileAttachment,
@@ -99,47 +90,7 @@ export function App() {
 
   return (
     <RepoFileContext.Provider value={repoFileContextValue}>
-      {ui === "new" ? (
-        <Shell app={app} />
-      ) : viewMode === "home" ? (
-        <HomePage app={app} />
-      ) : (
-        <div
-          className={[
-            "studio-shell",
-            sidebarOpen ? "sidebar-open" : "sidebar-closed",
-            activeArtifact ? "has-artifact" : "",
-            resizingArtifact ? "is-resizing" : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          {sidebarOpen && (
-            <div
-              className="sidebar-backdrop"
-              onClick={() => setSidebarOpen(false)}
-              aria-hidden="true"
-            />
-          )}
-
-          {/* Lewa nawigacja */}
-          <Sidebar app={app} />
-
-          {/* Obszar roboczy */}
-          <main className="workspace">
-            <TopBar app={app} />
-            <ChatStage app={app} />
-          </main>
-
-          {/* Panel podglądu kodu */}
-          <ArtifactsPanel
-            artifact={activeArtifact}
-            theme={theme}
-            onResizingChange={setResizingArtifact}
-            onClose={() => setActiveArtifact(null)}
-          />
-        </div>
-      )}
+      <Shell app={app} />
 
       {toast && (
         <div className="toast-container" role="status" aria-live="polite">

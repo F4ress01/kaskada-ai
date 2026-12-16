@@ -1,5 +1,5 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
-import { getConfiguredApiBaseUrl, buildApiUrl } from "./apiBase";
+import { getConfiguredApiBaseUrl, buildApiUrl, shouldProbeBackend } from "./apiBase";
 import {
   listOllamaModels,
   NETWORK_ERROR_STATUS,
@@ -307,6 +307,10 @@ export async function checkServerCapabilities(): Promise<{
   serverAvailable: boolean;
   geminiReady: boolean;
 }> {
+  if (!shouldProbeBackend()) {
+    serverReachable = false;
+    return { serverAvailable: false, geminiReady: false };
+  }
   try {
     const res = await fetch(buildApiUrl("/api/health"), {
       signal: AbortSignal.timeout(4_000),

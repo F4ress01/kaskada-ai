@@ -1,6 +1,6 @@
 /*
- * Kaskada — nowy interfejs. Całość działa pod html[data-ui="new"]; tryb "classic" używa wyłącznie index.css.
- * Powrót: Ustawienia konta → Wygląd interfejsu → Klasyczny (stan trzyma localStorage "kaskada_ui_v1").
+ * Kaskada — interfejs (ui3). Tokeny kolorów nadpisują index.css pod html[data-ui="new"].
+ * Poprzednie wersje UI: gałęzie git backup/ui-v1 (oryginał) i backup/ui-v2-overlay.
  */
 
 :root[data-ui="new"],

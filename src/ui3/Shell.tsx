@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Download, KeyRound, Menu } from "lucide-react";
-import { ArtifactsPanel } from "../components/ArtifactsPanel";
+const ArtifactsPanel = lazy(() => import("../components/ArtifactsPanel").then((m) => ({ default: m.ArtifactsPanel })));
 import type { AppController } from "../hooks/useAppController";
 import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
@@ -54,13 +54,30 @@ function Header({ app }: { app: AppController }) {
       <div className="k-spacer" />
       {activeThread && messages.length > 0 && (
         <div ref={ref} className="k-row-menu">
-          <button type="button" className="k-icon" aria-label="Eksportuj rozmowę" title="Eksportuj do Markdown" onClick={() => { setMenuOpen(false); void handleExportMarkdown(); }}>
+          <button type="button" className="k-icon" aria-label="Eksportuj rozmowę" aria-expanded={menuOpen} title="Eksportuj rozmowę" onClick={() => setMenuOpen((v) => !v)}>
             <Download size={17} />
           </button>
+          {menuOpen && (
+            <div className="k-menu" role="menu">
+              <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); void handleExportMarkdown(); }}>Markdown (.md)</button>
+              <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); exportJson(activeThread, messages); }}>JSON (.json)</button>
+            </div>
+          )}
         </div>
       )}
     </header>
   );
+}
+
+function exportJson(thread: { id: string; title: string }, messages: unknown[]) {
+  const blob = new Blob([JSON.stringify({ id: thread.id, title: thread.title, exportedAt: new Date().toISOString(), messages }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const safe = thread.title.replace(/[^\p{L}\p{N} ._-]+/gu, "").trim().slice(0, 60) || "rozmowa";
+  a.href = url;
+  a.download = `${safe}.json`;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function Welcome({ app }: { app: AppController }) {
@@ -126,7 +143,7 @@ export function Shell({ app }: { app: AppController }) {
           </>
         )}
       </main>
-      <ArtifactsPanel artifact={activeArtifact} theme={theme} onResizingChange={setResizing} onClose={() => setActiveArtifact(null)} />
+      <Suspense fallback={<div className="k-loading">Ładowanie…</div>}><ArtifactsPanel artifact={activeArtifact} theme={theme} onResizingChange={setResizing} onClose={() => setActiveArtifact(null)} /></Suspense>
     </div>
   );
 }

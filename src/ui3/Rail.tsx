@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Folder, Github, MoreHorizontal, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
-import { groupThreadsByDate } from "../utils/chat";
+import { groupThreadsByDate, matchSnippet } from "../utils/chat";
 import { Mark } from "./Bits";
 import { useDismiss } from "./useDismiss";
 
@@ -15,6 +15,7 @@ export function Rail({ app }: { app: AppController }) {
     openAccountSettings, setGithubModalOpen,
   } = app;
 
+  const closeIfNarrow = () => { if (typeof window !== "undefined" && window.innerWidth <= 760) setSidebarOpen(false); };
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
@@ -56,7 +57,7 @@ export function Rail({ app }: { app: AppController }) {
         </button>
       </div>
 
-      <button type="button" className="k-new" onClick={handleNewChat}>
+      <button type="button" className="k-new" onClick={() => { handleNewChat(); }}>
         <Plus size={16} /> Nowa rozmowa
       </button>
 
@@ -66,7 +67,7 @@ export function Rail({ app }: { app: AppController }) {
           ref={searchInputRef}
           value={threadSearch}
           onChange={(e) => setThreadSearch(e.target.value)}
-          placeholder="Szukaj"
+          placeholder="Szukaj (Ctrl K)"
           aria-label="Szukaj w rozmowach"
         />
         {threadSearch && (
@@ -134,6 +135,7 @@ export function Rail({ app }: { app: AppController }) {
                     ) : (
                       <button type="button" className="k-thread-title" title={t.title} onClick={() => void handleSelectThread(t.id)}>
                         {t.title}
+                        {threadSearch.trim() && matchSnippet(t, threadSearch) && <span className="k-snippet">{matchSnippet(t, threadSearch)}</span>}
                       </button>
                     )}
                     {!renaming && (
@@ -181,13 +183,13 @@ export function Rail({ app }: { app: AppController }) {
       </nav>
 
       <div className="k-rail-foot">
-        <button type="button" className="k-account" onClick={() => openAccountSettings()}>
+        <button type="button" className="k-account" onClick={() => { closeIfNarrow(); openAccountSettings(); }}>
           <span className="k-avatar-user">
             {profilePhotoUrl ? <img src={profilePhotoUrl} alt="" /> : displayName.slice(0, 1).toUpperCase()}
           </span>
           <span className="k-ellipsis">{user ? displayName : "Konto i klucze API"}</span>
         </button>
-        <button type="button" className="k-icon" aria-label="Repozytoria GitHub" title="Repozytoria GitHub" onClick={() => setGithubModalOpen(true)}>
+        <button type="button" className="k-icon" aria-label="Repozytoria GitHub" title="Repozytoria GitHub" onClick={() => { closeIfNarrow(); setGithubModalOpen(true); }}>
           <Github size={17} />
         </button>
       </div>

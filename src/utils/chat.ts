@@ -123,3 +123,22 @@ export function groupThreadsByDate(threads: ChatThread[], now = Date.now()): Thr
     .filter((label) => buckets[label].length > 0)
     .map((label) => ({ label, threads: buckets[label] }));
 }
+
+/** Krótki fragment wiadomości z trafieniem — pokazywany w panelu bocznym podczas wyszukiwania. */
+export function matchSnippet(thread: ChatThread, q: string, radius = 36): string {
+  const needle = q.trim().toLowerCase();
+  if (!needle || thread.title.toLowerCase().includes(needle)) return "";
+  for (const m of thread.messages) {
+    const texts = [m.content, ...(m.comparisons?.map((c) => c.content) ?? [])];
+    for (const text of texts) {
+      if (!text) continue;
+      const idx = text.toLowerCase().indexOf(needle);
+      if (idx < 0) continue;
+      const from = Math.max(0, idx - radius);
+      const to = Math.min(text.length, idx + needle.length + radius);
+      const piece = text.slice(from, to).replace(/\s+/g, " ").trim();
+      return `${from > 0 ? "…" : ""}${piece}${to < text.length ? "…" : ""}`;
+    }
+  }
+  return "";
+}

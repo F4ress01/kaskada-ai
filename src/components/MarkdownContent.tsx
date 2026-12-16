@@ -137,7 +137,7 @@ function CodeBlock({ lang, code, messageId, onOpenArtifact, onOpenGithubModal }:
       if (l === "python" || l === "py") {
         await runInSandbox("python", code, setOutput);
       } else {
-        const compiled = transpileRunnableCode(l, code);
+        const compiled = await transpileRunnableCode(l, code);
         if (compiled.error) {
           setOutput(`Błąd kompilacji: ${compiled.error}`);
         } else {

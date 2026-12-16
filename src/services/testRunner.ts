@@ -1,4 +1,3 @@
-import { transform } from "sucrase";
 
 export interface TestCaseResult {
   id: string;
@@ -32,10 +31,10 @@ export function isTestCode(lang: string, code: string): boolean {
   );
 }
 
-export function transpileRunnableCode(
+export async function transpileRunnableCode(
   lang: string,
   code: string
-): { js: string; error?: string } {
+): Promise<{ js: string; error?: string }> {
   const l = lang.trim().toLowerCase();
   const isJsx = l === "jsx" || l === "tsx";
   const isTs = l === "ts" || l === "typescript" || l === "tsx";
@@ -46,6 +45,8 @@ export function transpileRunnableCode(
       : ["imports"];
 
   try {
+    // Kompilator ładujemy dopiero przy pierwszym uruchomieniu kodu — nie obciąża startu aplikacji.
+    const { transform } = await import("sucrase");
     const out = transform(code, { transforms });
     return { js: out.code };
   } catch (err) {
@@ -254,7 +255,23 @@ export function runTestsInSandbox(
   onUpdate: (report: TestRunReport) => void,
   timeoutMs = 10_000
 ): () => void {
-  const compiled = transpileRunnableCode(lang, code);
+  let cancelled = false;
+  let cancelRun: () => void = () => {};
+  void transpileRunnableCode(lang, code).then((compiled) => {
+    if (cancelled) return;
+    cancelRun = runCompiledTests(compiled, onUpdate, timeoutMs);
+  });
+  return () => {
+    cancelled = true;
+    cancelRun();
+  };
+}
+
+function runCompiledTests(
+  compiled: { js: string; error?: string },
+  onUpdate: (report: TestRunReport) => void,
+  timeoutMs: number
+): () => void {
   if (compiled.error) {
     onUpdate({
       status: "error",

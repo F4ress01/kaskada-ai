@@ -472,7 +472,7 @@ export function Composer({ app }: { app: AppController }) {
                     setWebSearch(next);
                     setWebSearchOn(next);
                     setPlusOpen(false);
-                    if (next && !webSupported) setAttachmentNotice("Ten model nie ma własnego wyszukiwania — dołączę wyniki z Wikipedii. Pełne wyszukiwanie w sieci mają modele Claude i OpenRouter.");
+                    if (next && !webSupported) setAttachmentNotice("Ten model nie ma własnego wyszukiwania — dołączę wyniki z Wikipedii i DuckDuckGo. Pełne wyszukiwanie w sieci mają modele Claude i OpenRouter.");
                   }}
                 >
                   <Globe size={15} /> {webSearch ? "Szukanie w sieci: włączone" : "Szukaj w sieci"}

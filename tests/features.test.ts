@@ -152,3 +152,10 @@ test("mergeExtras: nowszy projekt wygrywa, wariant bez duplikatów", () => {
   assert.equal(m.projects.g.instructions, "nowe");
   assert.equal(m.variants.m.length, 2);
 });
+
+import { parseDuckDuckGo } from "../src/utils/webSearch";
+test("parseDuckDuckGo czyta streszczenie i powiązane tematy", () => {
+  const r = parseDuckDuckGo({ AbstractText: "Opis", AbstractURL: "https://a", Heading: "A", RelatedTopics: [{ Text: "B - coś", FirstURL: "https://b" }, { Topics: [{ Text: "C - coś", FirstURL: "https://c" }] }] }, 5);
+  assert.deepEqual(r.map((x) => x.url), ["https://a", "https://b", "https://c"]);
+  assert.deepEqual(parseDuckDuckGo(null), []);
+});

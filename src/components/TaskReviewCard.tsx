@@ -7,8 +7,12 @@ import {
   previewCommit,
   subscribeGitHubTokenChange,
   suggestBranchName,
+  fetchCiStatus,
+  formatCiReport,
+  type CiStatus,
   type CommitPreview,
 } from "../services/githubService";
+import { sendToChat } from "../ui3/bus";
 import { collapseDiff, diffLines } from "../utils/diff";
 import { buildGitHubActionKey, type BatchGitHubWriteItem } from "../utils/githubActions";
 import { RepoFileContext } from "./RepoFileContext";
@@ -22,6 +26,8 @@ interface StoredTask {
   prUrl?: string;
   prNumber?: number;
   commits?: number;
+  owner?: string;
+  repo?: string;
   at: number;
 }
 
@@ -45,6 +51,39 @@ function saveTask(key: string, task: StoredTask): void {
   } catch {
     // brak miejsca / zablokowany storage — karta po prostu nie zapamięta wyniku
   }
+}
+
+/** Sprawdza wyniki CI dla gałęzi i pozwala odesłać błędy modelowi do poprawy. */
+function CiChecks({ owner, repo, branch }: { owner: string; repo: string; branch: string }) {
+  const [status, setStatus] = useState<CiStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const check = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      setStatus(await fetchCiStatus(getStoredGitHubToken(), owner, repo, branch));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Błąd pobierania CI.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const label = !status ? "" : status.state === "success" ? "CI przechodzi" : status.state === "failure" ? "CI nie przechodzi" : status.state === "pending" ? "CI w toku" : "Brak kontroli CI";
+  return (
+    <div className="k-task-ci">
+      <button type="button" className="k-btn" disabled={busy} onClick={() => void check()}>
+        {busy ? <Loader2 size={13} className="k-spin" /> : null} {status ? "Odśwież CI" : "Sprawdź CI"}
+      </button>
+      {status && <span className={`k-ci k-ci-${status.state}`}>{label}</span>}
+      {status?.state === "failure" && (
+        <button type="button" className="k-btn is-primary" onClick={() => sendToChat(`${formatCiReport(branch, status)}\n\nPopraw kod tak, aby kontrole CI przechodziły.`)}>
+          Popraw błędy CI
+        </button>
+      )}
+      {err && <span className="k-task-error">{err}</span>}
+    </div>
+  );
 }
 
 function hash(text: string): string {
@@ -202,7 +241,7 @@ export function TaskReviewCard({ items: rawItems, messageId, onOpenConnectModal 
           setError(`Zmiany zapisano w gałęzi ${first.branch}, ale nie udało się otworzyć PR: ${err instanceof Error ? err.message : "błąd"}`);
         }
       }
-      finish({ status: "done", branch: first?.branch ?? branch, prUrl, prNumber, commits, at: Date.now() });
+      finish({ status: "done", branch: first?.branch ?? branch, prUrl, prNumber, commits, owner: first?.owner, repo: first?.repo, at: Date.now() });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Błąd podczas zapisywania zmian.";
       setError(commits > 0 ? `Zapisano ${commits} z ${items.length} plików, potem: ${msg}` : msg);
@@ -238,6 +277,7 @@ export function TaskReviewCard({ items: rawItems, messageId, onOpenConnectModal 
             <GitPullRequest size={14} /> Pull Request #{settled.prNumber} <ExternalLink size={12} />
           </a>
         )}
+        {settled.owner && settled.repo && settled.branch && <CiChecks owner={settled.owner} repo={settled.repo} branch={settled.branch} />}
         {error && <div className="k-task-error"><AlertCircle size={14} />{error}</div>}
       </div>
     );

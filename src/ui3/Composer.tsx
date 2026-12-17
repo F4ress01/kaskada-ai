@@ -91,6 +91,12 @@ export function Composer({ app }: { app: AppController }) {
 
   const [webSearch, setWebSearch] = useState(isWebSearchOn);
   const [agent, setAgent] = useState(isAgentMode);
+  useEffect(() => {
+    const onSend = (e: Event) => { const t = (e as CustomEvent<string>).detail; if (typeof t === "string" && t.trim()) void sendText(t); };
+    window.addEventListener("kaskada:send", onSend);
+    return () => window.removeEventListener("kaskada:send", onSend);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sendText]);
   const webSupported = providerSupportsWebSearch(currentModel?.provider);
 
   // ---- Dyktowanie ----
@@ -460,7 +466,7 @@ export function Composer({ app }: { app: AppController }) {
                 <button
                   type="button"
                   className={`k-menu-item ${webSearch ? "is-on" : ""}`}
-                  title="Claude i OpenRouter: pełne wyszukiwanie. Inne modele: wyniki z Wikipedii"
+                  title="Claude i OpenRouter: pełne wyszukiwanie. Inne modele: wyniki z Wikipedii i DuckDuckGo"
                   onClick={() => {
                     const next = !webSearch;
                     setWebSearch(next);

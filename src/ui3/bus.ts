@@ -8,3 +8,8 @@ export function openSheet(name: SheetName): void {
 export function openModelPicker(): void {
   window.dispatchEvent(new Event("kaskada:picker"));
 }
+
+/** Wysyła wiadomość do czatu w imieniu użytkownika (np. wynik CI do poprawy przez model). */
+export function sendToChat(text: string): void {
+  window.dispatchEvent(new CustomEvent("kaskada:send", { detail: text }));
+}

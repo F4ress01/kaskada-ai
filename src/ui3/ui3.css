@@ -417,3 +417,9 @@ button.k-file-name { cursor: pointer; }
 .k-branch-link:hover { color: var(--text); background: var(--surface-subtle); }
 .k-branch-ico { margin-right: 5px; vertical-align: -1px; color: var(--text-muted); }
 @media (max-width: 760px) { .k-branch-link span { display: none; } .k-branch-link { margin-left: 6px; } }
+
+.k-task-ci { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.k-ci { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted); }
+.k-ci-success { color: var(--k-free, #17803d); }
+.k-ci-failure { color: #f28b82; }
+:root[data-ui="new"][data-theme="light"] .k-ci-failure { color: #b91c1c; }

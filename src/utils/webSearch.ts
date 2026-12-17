@@ -93,8 +93,53 @@ export async function searchWikipedia(query: string, signal?: AbortSignal, limit
   return results.slice(0, limit);
 }
 
+/** DuckDuckGo Instant Answer: krótkie streszczenie i powiązane tematy (darmowe, bez klucza, z CORS). */
+export function parseDuckDuckGo(json: unknown, limit = 3): WikiResult[] {
+  const out: WikiResult[] = [];
+  const j = json as { AbstractText?: string; AbstractURL?: string; Heading?: string; RelatedTopics?: unknown[] } | null;
+  if (!j || typeof j !== "object") return out;
+  if (j.AbstractText && j.AbstractURL) out.push({ title: j.Heading || "DuckDuckGo", url: j.AbstractURL, extract: j.AbstractText.slice(0, 700) });
+  const walk = (items: unknown[]) => {
+    for (const it of items) {
+      const t = it as { Text?: string; FirstURL?: string; Topics?: unknown[] };
+      if (t.Topics) walk(t.Topics);
+      else if (t.Text && t.FirstURL) out.push({ title: t.Text.split(" - ")[0].slice(0, 80), url: t.FirstURL, extract: t.Text.slice(0, 400) });
+    }
+  };
+  if (Array.isArray(j.RelatedTopics)) walk(j.RelatedTopics);
+  return out.slice(0, limit);
+}
+
+export async function searchDuckDuckGo(query: string, signal?: AbortSignal, limit = 3): Promise<WikiResult[]> {
+  const q = query.replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!q) return [];
+  try {
+    const params = new URLSearchParams({ q, format: "json", no_html: "1", skip_disambig: "1", t: "kaskada" });
+    const res = await fetch(`https://api.duckduckgo.com/?${params}`, {
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return [];
+    return parseDuckDuckGo(await res.json(), limit);
+  } catch {
+    return [];
+  }
+}
+
+/** Łączy Wikipedię i DuckDuckGo (równolegle), bez powtórzeń adresów. */
+export async function searchFree(query: string, signal?: AbortSignal): Promise<WikiResult[]> {
+  const [wiki, ddg] = await Promise.all([searchWikipedia(query, signal, 3), searchDuckDuckGo(query, signal, 3)]);
+  const seen = new Set<string>();
+  const merged: WikiResult[] = [];
+  for (const r of [...wiki, ...ddg]) {
+    if (seen.has(r.url)) continue;
+    seen.add(r.url);
+    merged.push(r);
+  }
+  return merged.slice(0, 5);
+}
+
 export function buildSearchContext(results: WikiResult[]): string {
   if (results.length === 0) return "";
   const body = results.map((r, i) => `${i + 1}. ${r.title} (${r.url})\n${r.extract}`).join("\n\n");
-  return `[WYNIKI WYSZUKIWANIA — Wikipedia]\nUżyj tych fragmentów, jeśli pomagają w odpowiedzi, i odwołaj się do nich. Nie wymyślaj informacji, których tu nie ma.\n\n${body}`;
+  return `[WYNIKI WYSZUKIWANIA — Wikipedia i DuckDuckGo]\nUżyj tych fragmentów, jeśli pomagają w odpowiedzi, i odwołaj się do nich. Nie wymyślaj informacji, których tu nie ma.\n\n${body}`;
 }

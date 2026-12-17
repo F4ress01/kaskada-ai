@@ -1,4 +1,4 @@
-import { applyExtras, collectExtras, decideExtrasSync, EXTRAS_EVENT, getExtrasTs } from "../utils/extras";
+import { EXTRAS_EVENT, reconcileExtras } from "../utils/extras";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import { auth } from "../firebase";
@@ -127,9 +127,8 @@ export function useCloudSync({
       }
       try {
         const remote = await loadCloudExtras(targetUser.uid);
-        const action = decideExtrasSync(getExtrasTs(), remote ? remote.clientUpdatedAt : null);
-        if (action === "pull" && remote) applyExtras(remote.payload, remote.clientUpdatedAt);
-        else if (action === "push") await saveCloudExtras(targetUser.uid, collectExtras(), getExtrasTs());
+        const toPush = reconcileExtras(remote ? remote.payload : null);
+        if (toPush) await saveCloudExtras(targetUser.uid, toPush, Date.now());
       } catch {
         // projekty/pamięć zostają lokalne, reszta synchronizacji działa dalej
       }
@@ -194,7 +193,11 @@ export function useCloudSync({
     const onChange = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        void saveCloudExtras(user.uid, collectExtras(), getExtrasTs()).catch(() => {});
+        void (async () => {
+          const remote = await loadCloudExtras(user.uid);
+          const toPush = reconcileExtras(remote ? remote.payload : null);
+          if (toPush) await saveCloudExtras(user.uid, toPush, Date.now());
+        })().catch(() => {});
       }, 2500);
     };
     window.addEventListener(EXTRAS_EVENT, onChange);

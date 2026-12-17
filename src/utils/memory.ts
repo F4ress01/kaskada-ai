@@ -1,4 +1,4 @@
-import { touchExtras } from "./extras";
+import { addTombstone, touchExtras } from "./extras";
 /** Pamięć: krótkie fakty o użytkowniku, dołączane do instrukcji systemowej w każdej rozmowie. Trzymane tylko lokalnie. */
 const KEY = "kaskada_memory_v1";
 export const MAX_MEMORY_ITEMS = 40;
@@ -40,12 +40,14 @@ export function addMemory(text: string): MemoryItem[] {
 }
 
 export function removeMemory(id: string): MemoryItem[] {
+  addTombstone(`m:${id}`);
   const next = loadMemory().filter((m) => m.id !== id);
   save(next);
   return next;
 }
 
 export function clearMemory(): void {
+  loadMemory().forEach((m) => addTombstone(`m:${m.id}`));
   save([]);
 }
 

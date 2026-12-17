@@ -909,3 +909,48 @@ export async function fetchPullRequestDiff(owner: string, repo: string, number: 
     truncated,
   };
 }
+
+export interface CheckRunInfo {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+  summary: string;
+}
+
+export interface CiStatus {
+  state: "pending" | "success" | "failure" | "none";
+  runs: CheckRunInfo[];
+}
+
+/** Zbiera wynik kontroli (GitHub Actions i inne) dla gałęzi / commita. */
+export function summarizeCheckRuns(runs: CheckRunInfo[]): CiStatus {
+  if (runs.length === 0) return { state: "none", runs };
+  const bad = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
+  if (runs.some((r) => r.conclusion && bad.has(r.conclusion))) return { state: "failure", runs };
+  if (runs.some((r) => r.status !== "completed")) return { state: "pending", runs };
+  return { state: "success", runs };
+}
+
+export async function fetchCiStatus(token: string, owner: string, repo: string, ref: string): Promise<CiStatus> {
+  const res = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?per_page=30`, {
+    headers: getHeaders(token),
+  });
+  if (!res.ok) throw new GitHubHttpError(`Nie udało się pobrać wyników CI (${res.status}).`, res.status);
+  const json = (await res.json()) as {
+    check_runs?: { name?: string; status?: string; conclusion?: string | null; html_url?: string; output?: { title?: string | null; summary?: string | null; text?: string | null } }[];
+  };
+  const runs: CheckRunInfo[] = (json.check_runs ?? []).map((r) => ({
+    name: r.name ?? "kontrola",
+    status: r.status ?? "",
+    conclusion: r.conclusion ?? null,
+    url: r.html_url ?? "",
+    summary: [r.output?.title, r.output?.summary, r.output?.text].filter(Boolean).join("\n").slice(0, 1500),
+  }));
+  return summarizeCheckRuns(runs);
+}
+
+export function formatCiReport(branch: string, status: CiStatus): string {
+  const lines = status.runs.map((r) => `- ${r.conclusion ?? r.status}: ${r.name}${r.url ? ` (${r.url})` : ""}${r.summary && r.conclusion && r.conclusion !== "success" ? `\n  ${r.summary.replace(/\n/g, "\n  ")}` : ""}`);
+  return `Wyniki CI dla gałęzi ${branch}:\n${lines.join("\n")}`;
+}

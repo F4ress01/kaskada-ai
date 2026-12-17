@@ -1,6 +1,6 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
 import { getConfiguredApiBaseUrl, buildApiUrl, shouldProbeBackend } from "./apiBase";
-import { buildSearchContext, formatSources, isWebSearchOn, providerSupportsWebSearch, searchWikipedia, type WebSource } from "../utils/webSearch";
+import { buildSearchContext, formatSources, isWebSearchOn, providerSupportsWebSearch, searchFree, type WebSource } from "../utils/webSearch";
 import {
   listOllamaModels,
   NETWORK_ERROR_STATUS,
@@ -260,10 +260,10 @@ export async function streamFromModel(params: StreamParams): Promise<StreamResul
   if (isWebSearchOn() && !providerSupportsWebSearch(model.provider) && model.provider !== "ollama") {
     const lastUserIdx = [...history].map((h) => h.role).lastIndexOf("user");
     if (lastUserIdx >= 0) {
-      const found = await searchWikipedia(history[lastUserIdx].content, signal);
+      const found = await searchFree(history[lastUserIdx].content, signal);
       const context = buildSearchContext(found);
       if (context) {
-        wikiSources = found.map((r) => ({ title: `${r.title} — Wikipedia`, url: r.url }));
+        wikiSources = found.map((r) => ({ title: /wikipedia\.org/.test(r.url) ? `${r.title} — Wikipedia` : r.title, url: r.url }));
         const patched = history.map((h, i) => (i === lastUserIdx ? { ...h, content: `${context}\n\n[PYTANIE]\n${h.content}` } : h));
         effectiveParams = { ...params, history: patched };
       }

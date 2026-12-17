@@ -242,3 +242,12 @@ test("extractGitHubActions, buildGitHubActionKey oraz saveGithubAutoApprove dzia
   );
 });
 
+
+import { summarizeCheckRuns } from "../src/services/githubService";
+test("summarizeCheckRuns ocenia wynik CI", () => {
+  const run = (conclusion: string | null, status = "completed") => ({ name: "t", status, conclusion, url: "", summary: "" });
+  assert.equal(summarizeCheckRuns([]).state, "none");
+  assert.equal(summarizeCheckRuns([run("success")]).state, "success");
+  assert.equal(summarizeCheckRuns([run("success"), run("failure")]).state, "failure");
+  assert.equal(summarizeCheckRuns([run(null, "in_progress")]).state, "pending");
+});

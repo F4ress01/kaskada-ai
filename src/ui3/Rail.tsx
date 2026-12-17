@@ -1,5 +1,6 @@
+import { loadBranches } from "../utils/branches";
 import { useEffect, useRef, useState } from "react";
-import { Folder, Github, MoreHorizontal, Settings2, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Folder, GitBranch, Github, MoreHorizontal, Settings2, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
 import { groupThreadsByDate, matchSnippet } from "../utils/chat";
 import { Mark } from "./Bits";
@@ -16,6 +17,7 @@ export function Rail({ app }: { app: AppController }) {
     openAccountSettings, setGithubModalOpen,
   } = app;
 
+  const branches = loadBranches();
   const closeIfNarrow = () => { if (typeof window !== "undefined" && window.innerWidth <= 760) setSidebarOpen(false); };
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -141,6 +143,7 @@ export function Rail({ app }: { app: AppController }) {
                       />
                     ) : (
                       <button type="button" className="k-thread-title" title={t.title} onClick={() => void handleSelectThread(t.id)}>
+                        {branches[t.id] && <GitBranch size={12} className="k-branch-ico" aria-label="Gałąź" />}
                         {t.title}
                         {threadSearch.trim() && matchSnippet(t, threadSearch) && <span className="k-snippet">{matchSnippet(t, threadSearch)}</span>}
                       </button>

@@ -1,0 +1,130 @@
+// Uruchomienie: bun run build && node e2e/run.cjs  (wymaga pakietu playwright w e2e/node_modules)
+const assert = require("node:assert/strict");
+const { chromium, serve, CORS, sse, newContext } = require("./lib.cjs");
+
+const blk = (o) => "```github-action\n" + JSON.stringify(o) + "\n```\n";
+const scenarios = {
+  // Tryb agenta: pierwsza odpowiedź ma zły test -> aplikacja sama go uruchamia i prosi o poprawkę.
+  async agent(b, base) {
+    const c = await newContext(b, {}, { kaskada_agent_v1: "1", kaskada_web_search_v1: "1" });
+    let n = 0; const bodies = [];
+    await c.route("**/*", (r) => {
+      const u = new URL(r.request().url());
+      if (u.hostname === "localhost") return r.continue();
+      if (/wikipedia\.org/.test(u.host)) return r.fulfill({ status: 200, headers: { ...CORS, "content-type": "application/json" }, body: JSON.stringify({ query: { pages: { 1: { title: "Kaskada", fullurl: "https://pl.wikipedia.org/wiki/Kaskada", extract: "Kaskada to wodospad.", index: 1 } } } }) });
+      if (u.host === "api.duckduckgo.com") return r.fulfill({ status: 200, headers: { ...CORS, "content-type": "application/json" }, body: "{}" });
+      if (u.host !== "api.openai.com") return r.abort();
+      if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+      bodies.push(r.request().postData() || ""); n++;
+      const bad = "```js\ntest('plus',()=>{expect(1+1).toBe(3)})\n```", good = "```js\ntest('plus',()=>{expect(1+1).toBe(2)})\n```";
+      r.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream" }, body: sse(n === 1 ? "Wersja 1\n" + bad : "Wersja poprawiona\n" + good) });
+    });
+    const p = await c.newPage(); const errs = []; p.on("pageerror", (e) => errs.push(e.message));
+    await p.goto(base); await p.fill("textarea", "Napisz test dodawania"); await p.keyboard.press("Enter");
+    await p.getByText("Wersja poprawiona").first().waitFor({ timeout: 30000 });
+    assert.equal(n, 2, "dokładnie dwa żądania do modelu");
+    assert.ok(await p.getByText("Automatycznie uruchomiłem").count() >= 1, "wiadomość z wynikiem testów");
+    assert.ok(/TRYB AGENTA/.test(bodies[0]), "prompt agenta");
+    assert.ok(/WYNIKI WYSZUKIWANIA/.test(bodies[0]), "kontekst wyszukiwania");
+    assert.deepEqual(errs.filter((e) => !/sandboxed/.test(e)), []);
+    await c.close();
+  },
+  // Gałąź rozmowy + klawiatura w menu.
+  async branch(b, base) {
+    const c = await newContext(b); let n = 0;
+    await c.route("**/*", (r) => {
+      const u = new URL(r.request().url());
+      if (u.hostname === "localhost") return r.continue();
+      if (u.host !== "api.openai.com") return r.abort();
+      if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+      n++; r.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream" }, body: sse("Odpowiedź " + n) });
+    });
+    const p = await c.newPage(); await p.goto(base);
+    for (const [i, t] of ["Pierwsze", "Drugie"].entries()) {
+      await p.fill("textarea", t); await p.keyboard.press("Enter");
+      await p.waitForFunction((k) => document.querySelectorAll(".k-prose").length >= k && !document.querySelector(".k-prose.is-streaming"), i + 1);
+      await p.waitForTimeout(900);
+    }
+    await p.locator("button[aria-label='Rozgałęź rozmowę']").first().click();
+    await p.waitForTimeout(500);
+    const rows = await p.locator(".k-thread-row").allInnerTexts();
+    assert.equal(rows.length, 2, "oryginał + gałąź");
+    assert.ok(await p.locator(".k-branch-link").count() === 1, "link do rozmowy źródłowej");
+    await p.click(".k-plus button");
+    await p.waitForTimeout(200);
+    assert.ok(await p.locator(".k-plus-menu [role=menuitem]").count() >= 5, "role menuitem");
+    const first = await p.evaluate(() => document.activeElement && document.activeElement.className);
+    assert.match(first, /k-menu-item/, "fokus na pierwszej pozycji");
+    await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("Escape"); await p.waitForTimeout(200);
+    assert.equal(await p.locator(".k-plus-menu").count(), 0, "Esc zamyka menu");
+    await c.close();
+  },
+  // Jedna karta zadania -> jedno zatwierdzenie -> gałąź, commity i PR, potem sprawdzenie CI.
+  async task(b, base) {
+    const reply = "Dodałem moduł.\n\n" + blk({ action: "edit_file", repo: "o/r", path: "src/a.js", content: "const a = 2;\n", message: "Zmień a" }) + blk({ action: "create_file", repo: "o/r", path: "src/b.js", content: "export const b = 1;\n", message: "Dodaj b" });
+    const c = await newContext(b, {}, { kaskada_github_token: "ghp_test" }); const log = [];
+    await c.route("**/*", async (r) => {
+      const u = new URL(r.request().url()), m = r.request().method();
+      if (u.hostname === "localhost") return r.continue();
+      if (m === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+      const j = (s, o) => r.fulfill({ status: s, headers: { ...CORS, "content-type": "application/json" }, body: JSON.stringify(o) });
+      if (u.host === "api.openai.com") return r.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream" }, body: sse(reply) });
+      if (u.host === "api.github.com") {
+        log.push(m + " " + u.pathname);
+        if (u.pathname === "/repos/o/r") return j(200, { default_branch: "main" });
+        if (/git\/ref\/heads\/main$/.test(u.pathname)) return j(200, { object: { sha: "abc" } });
+        if (/git\/ref\/heads\//.test(u.pathname)) return j(404, {});
+        if (u.pathname.endsWith("/git/refs")) return j(201, { ref: "refs/heads/x" });
+        if (/contents\/src\/a\.js/.test(u.pathname) && m === "GET") return j(200, { encoding: "base64", content: Buffer.from("const a = 1;\n").toString("base64"), sha: "s1" });
+        if (/contents\//.test(u.pathname) && m === "GET") return j(404, {});
+        if (/contents\//.test(u.pathname) && m === "PUT") return j(201, { commit: { sha: "c1" }, content: { html_url: "https://github.com/o/r/blob/x/f" } });
+        if (u.pathname.endsWith("/pulls")) return j(201, { number: 7, html_url: "https://github.com/o/r/pull/7", title: "t" });
+        if (/check-runs$/.test(u.pathname)) return j(200, { check_runs: [{ name: "test", status: "completed", conclusion: "failure", html_url: "https://x", output: { title: "Błąd", summary: "1 test nie przeszedł" } }] });
+        return j(404, {});
+      }
+      return r.abort();
+    });
+    const p = await c.newPage(); await p.goto(base);
+    await p.fill("textarea", "Zrób zmiany"); await p.keyboard.press("Enter");
+    await p.locator(".k-task").waitFor({ timeout: 10000 });
+    assert.equal(await p.locator(".k-task").count(), 1, "jedna karta");
+    await p.click(".k-task .k-btn.is-primary");
+    await p.waitForSelector(".k-task.is-done", { timeout: 8000 });
+    assert.ok(log.some((l) => /POST .*\/pulls$/.test(l)), "PR utworzony");
+    assert.equal(log.filter((l) => /^PUT .*contents/.test(l)).length, 2, "dwa commity");
+    await p.getByRole("button", { name: "Sprawdź CI" }).click();
+    await p.getByText("CI nie przechodzi").waitFor({ timeout: 5000 });
+    assert.equal(await p.getByRole("button", { name: "Popraw błędy CI" }).count(), 1);
+    await c.close();
+  },
+  // Wysuwane menu zawsze mieszczą się w oknie (lub się przewijają).
+  async menus(b, base) {
+    for (const [w, h] of [[1280, 800], [1280, 380], [360, 460], [360, 740], [800, 300], [320, 568]]) {
+      const c = await newContext(b, { viewport: { width: w, height: h } });
+      await c.route("**/*", (r) => (new URL(r.request().url()).hostname === "localhost" ? r.continue() : r.abort()));
+      const p = await c.newPage(); await p.goto(base); await p.waitForTimeout(400);
+      for (const sel of [".k-chip", ".k-plus button"]) {
+        await p.click(sel); await p.waitForTimeout(150);
+        const rs = await p.evaluate(() => [...document.querySelectorAll(".k-menu")].map((e) => { const r = e.getBoundingClientRect(); return { t: r.top, l: r.left, b: r.bottom, r: r.right }; }));
+        assert.ok(rs.length > 0, `menu otwarte (${sel})`);
+        for (const r of rs) assert.ok(r.t >= 7 && r.l >= 7 && r.b <= h - 7 && r.r <= w - 7, `${w}x${h} ${sel} poza ekranem ${JSON.stringify(r)}`);
+        await p.keyboard.press("Escape"); await p.mouse.click(2, 2);
+      }
+      await c.close();
+    }
+  },
+};
+
+(async () => {
+  const srv = serve(); const base = `http://localhost:${srv.address().port}/`;
+  const b = await chromium.launch(); let failed = 0;
+  const only = process.argv[2];
+  for (const [name, fn] of Object.entries(scenarios)) {
+    if (only && only !== name) continue;
+    try { await fn(b, base); console.log("ok  ", name); }
+    catch (e) { failed++; console.log("FAIL", name, "-", e.message.split("\n")[0]); }
+  }
+  await b.close(); srv.close();
+  process.exit(failed ? 1 : 0);
+})();

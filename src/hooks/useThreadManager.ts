@@ -9,6 +9,7 @@ import {
   updateCloudThreadMeta,
 } from "../services/firebaseSync";
 import type { ArtifactItem, ChatMessage, ChatThread, ModelConfig, ThreadGroup } from "../types";
+import { setParent } from "../utils/branches";
 import { makeId, threadMatches } from "../utils/chat";
 import { downloadThreadMarkdown } from "../utils/exportMarkdown";
 import { withoutPendingDeletes } from "../utils/pendingDeletes";
@@ -240,6 +241,7 @@ export function useThreadManager({
       messages: copied,
       messagesLoaded: true,
     };
+    setParent(branch.id, activeThread.id);
     setThreads((prev) => [branch, ...prev]);
     setActiveThreadId(branch.id);
     setActiveArtifact(null);

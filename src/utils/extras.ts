@@ -10,6 +10,7 @@ const KEYS = {
   variants: "kaskada_variants_v1",
   versions: "kaskada_artifact_versions_v1",
   tomb: "kaskada_tombstones_v1",
+  branches: "kaskada_branches_v1",
 } as const;
 export const EXTRAS_EVENT = "kaskada:extras-changed";
 export const MAX_EXTRAS_CHARS = 380_000;
@@ -23,10 +24,11 @@ export interface ExtrasData {
   variants: Record<string, { content: string; meta?: unknown }[]>;
   versions: Record<string, { at: number; code: string; label: string }[]>;
   tomb: Record<string, number>;
+  branches: Record<string, string>;
 }
 
 export function emptyExtras(): ExtrasData {
-  return { v: 2, projects: {}, memory: [], usageLog: [], variants: {}, versions: {}, tomb: {} };
+  return { v: 2, projects: {}, memory: [], usageLog: [], variants: {}, versions: {}, tomb: {}, branches: {} };
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -71,6 +73,8 @@ export function readLocalExtras(): ExtrasData {
   const versions = readJson<unknown>(KEYS.versions, {});
   if (versions && typeof versions === "object" && !Array.isArray(versions)) d.versions = versions as ExtrasData["versions"];
   d.tomb = readJson<Record<string, number>>(KEYS.tomb, {});
+  const br = readJson<unknown>(KEYS.branches, {});
+  if (br && typeof br === "object" && !Array.isArray(br)) d.branches = br as Record<string, string>;
   return d;
 }
 
@@ -126,6 +130,7 @@ export function mergeExtras(a: ExtrasData, b: ExtrasData, now = Date.now()): Ext
     for (const v of [...(a.versions[id] ?? []), ...(b.versions[id] ?? [])]) if (v) byAt.set(v.at, v);
     out.versions[id] = [...byAt.values()].sort((x, y) => x.at - y.at).slice(-12);
   }
+  out.branches = { ...a.branches, ...b.branches };
   return out;
 }
 
@@ -148,6 +153,7 @@ export function parseExtras(json: string): ExtrasData | null {
     if (p.variants && typeof p.variants === "object") d.variants = p.variants;
     if (p.versions && typeof p.versions === "object") d.versions = p.versions;
     if (p.tomb && typeof p.tomb === "object") d.tomb = p.tomb;
+    if (p.branches && typeof p.branches === "object") d.branches = p.branches;
     return d;
   } catch {
     return null;
@@ -162,6 +168,7 @@ export function writeLocalExtras(d: ExtrasData): void {
     localStorage.setItem(KEYS.variants, JSON.stringify(d.variants));
     localStorage.setItem(KEYS.versions, JSON.stringify(d.versions));
     localStorage.setItem(KEYS.tomb, JSON.stringify(d.tomb));
+    localStorage.setItem(KEYS.branches, JSON.stringify(d.branches));
   } catch {
     // brak miejsca — zostaje stan lokalny
   }

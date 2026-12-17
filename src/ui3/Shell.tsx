@@ -1,5 +1,6 @@
+import { getParent } from "../utils/branches";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Download, KeyRound, Menu } from "lucide-react";
+import { Download, GitBranch, KeyRound, Menu } from "lucide-react";
 const ArtifactsPanel = lazy(() => import("../components/ArtifactsPanel").then((m) => ({ default: m.ArtifactsPanel })));
 import type { AppController } from "../hooks/useAppController";
 import { Composer } from "./Composer";
@@ -22,8 +23,10 @@ const STARTERS = [
 function Header({ app }: { app: AppController }) {
   const {
     setSidebarOpen, activeThread, messages, renamingState, setRenamingState, renameDraft, setRenameDraft,
-    startRenameThread, commitRenameThread, handleExportMarkdown,
+    startRenameThread, commitRenameThread, handleExportMarkdown, threads, handleSelectThread,
   } = app;
+  const parentId = activeThread ? getParent(activeThread.id) : undefined;
+  const parentThread = parentId ? threads.find((t) => t.id === parentId) : undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, menuOpen, () => setMenuOpen(false));
@@ -56,6 +59,11 @@ function Header({ app }: { app: AppController }) {
         )
       ) : (
         <span className="k-title is-plain">Nowa rozmowa</span>
+      )}
+      {parentThread && (
+        <button type="button" className="k-branch-link" title={`Wróć do rozmowy źródłowej: ${parentThread.title}`} onClick={() => void handleSelectThread(parentThread.id)}>
+          <GitBranch size={13} /> <span>{parentThread.title}</span>
+        </button>
       )}
       <div className="k-spacer" />
       {activeThread && messages.length > 0 && (

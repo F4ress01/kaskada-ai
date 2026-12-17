@@ -1,4 +1,5 @@
 import type { ApiHistoryItem, ChatAttachment } from "../types";
+import { formatSources, isWebSearchOn, providerSupportsWebSearch, type WebSource } from "../utils/webSearch";
 import { formatProviderErrorMessage, ProviderApiError } from "./errors";
 import { readSse } from "./sse";
 
@@ -245,6 +246,10 @@ async function streamOpenAiCompat(p: DirectStreamParams): Promise<DirectStreamRe
   if (["openai", "groq"].includes(p.provider) || (p.provider === "openrouter" && !isGemma)) {
     body.stream_options = { include_usage: true };
   }
+  const webSources: WebSource[] = [];
+  if (p.provider === "openrouter" && isWebSearchOn()) {
+    body.plugins = [{ id: "web", max_results: 4 }];
+  }
 
   const res = await request(p.provider, OPENAI_COMPAT_ENDPOINTS[p.provider], {
     method: "POST",
@@ -275,6 +280,12 @@ async function streamOpenAiCompat(p: DirectStreamParams): Promise<DirectStreamRe
       if (choices?.[0]?.finish_reason === "length") out.truncated = true;
       const delta = choices?.[0]?.delta?.content;
       if (delta) p.onDelta(delta);
+      const annotations = (choices?.[0]?.delta as { annotations?: Array<{ type?: string; url_citation?: { url?: string; title?: string } }> } | undefined)?.annotations;
+      if (annotations) {
+        for (const a of annotations) {
+          if (a.type === "url_citation" && a.url_citation?.url) webSources.push({ title: a.url_citation.title ?? a.url_citation.url, url: a.url_citation.url });
+        }
+      }
       const usage =
         (event.usage as { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined) ||
         (event.x_groq as { usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } } | undefined)
@@ -288,6 +299,8 @@ async function streamOpenAiCompat(p: DirectStreamParams): Promise<DirectStreamRe
     p.signal
   );
   if (!finished) throw interrupted();
+  const webText = formatSources(webSources);
+  if (webText) p.onDelta(webText);
   return out;
 }
 
@@ -299,6 +312,10 @@ async function streamAnthropic(p: DirectStreamParams): Promise<DirectStreamResul
     stream: true,
   };
   if (p.systemPrompt.trim()) payload.system = p.systemPrompt.trim();
+  const sources: WebSource[] = [];
+  if (isWebSearchOn() && providerSupportsWebSearch("anthropic")) {
+    payload.tools = [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }];
+  }
 
   const res = await request("anthropic", "https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -328,6 +345,14 @@ async function streamAnthropic(p: DirectStreamParams): Promise<DirectStreamResul
         const msg = event.message as { usage?: { input_tokens?: number } } | undefined;
         if (typeof msg?.usage?.input_tokens === "number") out.inputTokens = msg.usage.input_tokens;
       }
+      if (event.type === "content_block_start") {
+        const block = event.content_block as { type?: string; content?: unknown } | undefined;
+        if (block?.type === "web_search_tool_result" && Array.isArray(block.content)) {
+          for (const r of block.content as Array<{ title?: string; url?: string }>) {
+            if (r?.url) sources.push({ title: r.title ?? r.url, url: r.url });
+          }
+        }
+      }
       if (event.type === "content_block_delta") {
         const delta = event.delta as { type?: string; text?: string } | undefined;
         if (delta?.type === "text_delta" && delta.text) p.onDelta(delta.text);
@@ -343,6 +368,8 @@ async function streamAnthropic(p: DirectStreamParams): Promise<DirectStreamResul
     p.signal
   );
   if (!finished) throw interrupted();
+  const sourcesText = formatSources(sources);
+  if (sourcesText) p.onDelta(sourcesText);
   out.tokens =
     out.inputTokens !== null && out.outputTokens !== null
       ? out.inputTokens + out.outputTokens

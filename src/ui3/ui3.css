@@ -345,3 +345,66 @@ button.k-file-name { cursor: pointer; }
 .k-header .k-row-menu .k-menu { right: 0; top: calc(100% + 6px); }
 
 :root[data-ui="new"] .btn-primary { color: var(--k-accent-ink); }
+
+/* ---------- Karta zadania (zmiany w repozytorium) ---------- */
+.k-task { margin: 14px 0 4px; padding: 14px 16px; border-radius: 16px; background: var(--bg-elevated); border: 1px solid var(--border-strong); display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.k-task.is-done { border-color: color-mix(in srgb, var(--k-free) 45%, var(--border)); }
+.k-task.is-muted { opacity: .7; }
+.k-task-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.k-task-head strong { font-weight: 600; }
+.k-add { color: var(--k-free); font-variant-numeric: tabular-nums; }
+.k-del { color: #f28b82; font-variant-numeric: tabular-nums; }
+.k-task-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.k-task-file { width: 100%; display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); padding: 7px 8px; border-radius: 9px; cursor: pointer; font: inherit; font-size: 13px; text-align: left; }
+.k-task-file:hover { background: var(--surface-subtle-hover); }
+.k-task-file .k-ellipsis { flex: 1; font-family: "JetBrains Mono", monospace; font-size: 12.5px; }
+.k-task-new { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--surface-subtle-hover); color: var(--text-muted); }
+.k-rot { transform: rotate(180deg); }
+.k-task-diff { margin: 4px 0 6px; padding: 8px 0; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); overflow-x: auto; max-height: 320px; overflow-y: auto; font-size: 12px; line-height: 1.55; }
+.k-line { padding: 0 12px; white-space: pre; font-family: "JetBrains Mono", monospace; }
+.k-line.is-add { background: rgba(123, 216, 154, .12); color: var(--k-free); }
+.k-line.is-del { background: rgba(242, 139, 130, .12); color: #f28b82; }
+.k-line.is-gap { color: var(--text-muted); font-style: italic; }
+.k-task-error, .k-task-warn { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; padding: 8px 10px; border-radius: 10px; }
+.k-task-error { background: rgba(242, 139, 130, .1); color: #f6a8a1; }
+.k-task-warn { background: var(--k-paid-bg); color: var(--k-paid); }
+:root[data-theme="light"] .k-task-error { color: #b42318; }
+.k-task-details { display: grid; gap: 8px; padding: 10px; border-radius: 12px; background: var(--surface-subtle); }
+.k-task-details label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.k-task-details input:not([type="checkbox"]) { background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text); padding: 7px 10px; font: inherit; font-size: 13px; outline: none; }
+.k-task-check { display: flex !important; align-items: center; grid-auto-flow: column; gap: 8px; color: var(--text) !important; font-size: 13px !important; }
+.k-task-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.k-task-actions .k-link { margin-left: auto; color: var(--text-muted); }
+.k-task-link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); text-decoration: none; font-size: 13.5px; width: fit-content; }
+.k-task-link:hover { text-decoration: underline; }
+.k-task-chip { display: inline-block; margin: 2px 0; padding: 2px 10px; border-radius: 8px; background: var(--surface-subtle); color: var(--text-muted); font-family: "JetBrains Mono", monospace; font-size: 12px; }
+.k-spin { animation: k-rotate 1s linear infinite; }
+@keyframes k-rotate { to { transform: rotate(360deg); } }
+
+.test-feedback-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--text-muted); }
+.artifacts-versions { position: relative; }
+.artifacts-versions-menu { right: 0; top: calc(100% + 6px); min-width: 220px; }
+
+.k-project { padding: 18px; display: grid; gap: 14px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 18px; box-shadow: var(--shadow); }
+.k-field { display: grid; gap: 6px; font-size: 13px; }
+.k-field span { font-weight: 600; }
+.k-field textarea, .k-field input { background: var(--bg-input); color: var(--text); border: 1px solid var(--border-strong); border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 14px; outline: none; resize: vertical; }
+.k-field textarea:focus, .k-field input:focus { border-color: var(--accent); }
+.k-btn.is-danger { color: #f28b82; border-color: rgba(242, 139, 130, .4); }
+.k-variants { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
+
+.k-sheet-note { margin: 0; font-size: 12.5px; line-height: 1.5; }
+.k-sheet-note code { background: var(--surface-subtle-hover); padding: 1px 6px; border-radius: 6px; }
+.k-mem-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.k-mem-list li { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 10px; border-radius: 10px; background: var(--surface-subtle); font-size: 13.5px; }
+.k-usage { width: 100%; border-collapse: collapse; font-size: 13px; }
+.k-usage th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.k-usage td { padding: 7px 6px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.k-usage th:nth-child(n+2), .k-usage td:nth-child(n+2) { text-align: right; }
+.k-slash { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; padding: 6px; border-radius: 14px; background: var(--bg-elevated); border: 1px solid var(--border-strong); box-shadow: var(--shadow); }
+.k-slash-item { display: flex; align-items: baseline; gap: 10px; width: 100%; text-align: left; background: none; border: none; color: var(--text); padding: 8px 10px; border-radius: 9px; cursor: pointer; font: inherit; font-size: 13.5px; }
+.k-slash-item.is-active, .k-slash-item:hover { background: var(--surface-subtle-hover); }
+.k-slash-item code { font-family: "JetBrains Mono", monospace; color: var(--accent); }
+.k-slash-item small { color: var(--text-muted); margin-left: auto; }
+.k-mic.is-on { color: #f28b82; animation: k-pulse 1.4s ease-in-out infinite; }
+@keyframes k-pulse { 50% { opacity: .45; } }

@@ -5,6 +5,11 @@ import type { AppController } from "../hooks/useAppController";
 import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
 import { Rail } from "./Rail";
+import { MemorySheet, UsageSheet } from "./Sheets";
+import type { SheetName } from "./bus";
+import type { ChatMessage } from "../types";
+import { buildShareHtml } from "../utils/exportHtml";
+import { getProject } from "../utils/projects";
 import { useMenuFlip } from "./useMenuFlip";
 import { useDismiss } from "./useDismiss";
 
@@ -62,12 +67,27 @@ function Header({ app }: { app: AppController }) {
             <div className="k-menu" role="menu">
               <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); void handleExportMarkdown(); }}>Markdown (.md)</button>
               <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); exportJson(activeThread, messages); }}>JSON (.json)</button>
+              <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); exportHtml(activeThread, messages); }}>Strona HTML do udostępnienia</button>
             </div>
           )}
         </div>
       )}
     </header>
   );
+}
+
+function download(name: string, text: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportHtml(thread: { title: string }, messages: ChatMessage[]) {
+  const safe = thread.title.replace(/[^\p{L}\p{N} ._-]+/gu, "").trim().slice(0, 60) || "rozmowa";
+  download(`${safe}.html`, buildShareHtml(thread.title, messages), "text/html");
 }
 
 function exportJson(thread: { id: string; title: string }, messages: unknown[]) {
@@ -121,6 +141,18 @@ function Welcome({ app }: { app: AppController }) {
 
 export function Shell({ app }: { app: AppController }) {
   useMenuFlip();
+  const [sheet, setSheet] = useState<SheetName | null>(null);
+  useEffect(() => {
+    const onSheet = (e: Event) => setSheet((e as CustomEvent<SheetName>).detail);
+    window.addEventListener("kaskada:sheet", onSheet);
+    return () => window.removeEventListener("kaskada:sheet", onSheet);
+  }, []);
+  const { activeThread: shellThread, selectedGithubRepo, setSelectedGithubRepo } = app;
+  // Rozmowa z projektu o przypisanym repozytorium ustawia je jako aktywne.
+  useEffect(() => {
+    const repo = shellThread?.groupId ? getProject(shellThread.groupId).repo : "";
+    if (repo && repo !== selectedGithubRepo) setSelectedGithubRepo(repo);
+  }, [shellThread?.id, shellThread?.groupId]); // eslint-disable-line react-hooks/exhaustive-deps
   const { sidebarOpen, setSidebarOpen, activeArtifact, setActiveArtifact, theme, messages, activeThread, loadingThreadMessagesId, activeThreadId } = app;
   const [resizing, setResizing] = useState(false);
   const loading = activeThread !== null && loadingThreadMessagesId !== null && loadingThreadMessagesId === activeThreadId && messages.length === 0;
@@ -145,7 +177,13 @@ export function Shell({ app }: { app: AppController }) {
           </>
         )}
       </main>
-      <Suspense fallback={<div className="k-loading">Ładowanie…</div>}><ArtifactsPanel artifact={activeArtifact} theme={theme} onResizingChange={setResizing} onClose={() => setActiveArtifact(null)} /></Suspense>
+      {activeArtifact && (
+        <Suspense fallback={<div className="k-loading">Ładowanie…</div>}>
+          <ArtifactsPanel onSendToModel={(text) => void app.sendText(text)} artifact={activeArtifact} theme={theme} onResizingChange={setResizing} onClose={() => setActiveArtifact(null)} />
+        </Suspense>
+      )}
+      {sheet === "memory" && <MemorySheet onClose={() => setSheet(null)} />}
+      {sheet === "usage" && <UsageSheet usage={app.usage} onClose={() => setSheet(null)} />}
     </div>
   );
 }

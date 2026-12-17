@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type MutableRefObject, type SetStateAction } from "react";
+import { composeSystemPrompt } from "../utils/context";
+import { pushVariant } from "../utils/versions";
 import type { GitHubAutoActionState } from "../components/RepoFileContext";
 import { extractLatestArtifact } from "../components/MarkdownContent";
 import type { AccountSettingsSection } from "../components/AccountSettingsModal";
 import { runCascade } from "../services/cascade";
-import { NETWORK_ERROR_STATUS } from "../services/directProviders";
+import { NETWORK_ERROR_STATUS, streamDirect } from "../services/directProviders";
 import { classifyProviderError, ProviderApiError } from "../services/errors";
 import { sanitizeFirestoreId } from "../services/firebaseSync";
 import {
@@ -31,7 +33,7 @@ import { makeId } from "../utils/chat";
 import { calculateMessageCostUsd } from "../utils/cost";
 import { buildGitHubActionKey, extractGitHubActions, type ParsedGitHubActionBlock } from "../utils/githubActions";
 import { saveCompareModelIds } from "../utils/storage";
-import { addUsage, saveUsage, type UsageLedger } from "../utils/usage";
+import { addUsage, appendUsageLog, saveUsage, type UsageLedger } from "../utils/usage";
 
 const MAX_AUTO_GITHUB_ROUNDS = 5;
 
@@ -156,6 +158,10 @@ export function useChatExecution({
   selectedGithubRepoRef.current = selectedGithubRepo;
   const repoFilesListRef = useRef(repoFilesList);
   repoFilesListRef.current = repoFilesList;
+  const selectedGroupFilterRef = useRef(selectedGroupFilter);
+  selectedGroupFilterRef.current = selectedGroupFilter;
+  const activeThreadRef = useRef(activeThread);
+  activeThreadRef.current = activeThread;
   const githubAutoApproveRef = useRef(githubAutoApprove);
   githubAutoApproveRef.current = githubAutoApprove;
 
@@ -169,6 +175,7 @@ export function useChatExecution({
   }, [isBusy]);
 
   const recordUsage = (model: ModelConfig, meta: MessageMeta) => {
+    appendUsageLog({ at: Date.now(), model: model.name, usd: calculateMessageCostUsd(meta, model), tokens: meta.tokens });
     setUsage((prev) => {
       const next = addUsage(prev, calculateMessageCostUsd(meta, model), meta.tokens);
       saveUsage(next);
@@ -176,7 +183,13 @@ export function useChatExecution({
     });
   };
 
-  const buildEffectiveSystemPrompt = (basePrompt: string, skipAutoForCompare = false) => {
+  const buildEffectiveSystemPrompt = (rawBasePrompt: string, skipAutoForCompare = false) => {
+    // Nowa rozmowa nie jest jeszcze aktywnym wątkiem — wtedy projekt wynika z wybranego filtru.
+    const filter = selectedGroupFilterRef.current;
+    const projectId =
+      activeThreadRef.current?.groupId ||
+      (!activeThreadRef.current && filter !== "__all__" && filter !== "__ungrouped__" ? filter : "");
+    const basePrompt = composeSystemPrompt(rawBasePrompt, projectId);
     const token = getStoredGitHubToken();
     if (!token) return basePrompt;
 
@@ -390,6 +403,51 @@ Zasady:
     return { hadReadFile, readAttachments, readErrors, authError };
   };
 
+  const readyModelsRef = useRef(readyModels);
+  readyModelsRef.current = readyModels;
+
+  /** Po pierwszej odpowiedzi nadaje rozmowie zwięzły tytuł (najtańszym dostępnym modelem). Błędy ignorujemy. */
+  const maybeAutoTitle = async (threadId: string, reply: string) => {
+    try {
+      const thread = activeThreadRef.current;
+      if (!thread || thread.id !== threadId) return;
+      const userMsgs = thread.messages.filter((m) => m.kind === "user");
+      if (userMsgs.length !== 1) return;
+      const userText = userMsgs[0].content.trim();
+      if (!userText) return;
+      const autoTitle = userText.slice(0, 42) + (userText.length > 42 ? "…" : "");
+      if (thread.title !== autoTitle) return;
+      const candidates = readyModelsRef.current
+        .filter((m) => m.provider !== "gemini" && !brokenModelIds?.has(m.id))
+        .sort((a, b) => {
+          const pa = a.isFree || a.provider === "ollama" ? 0 : (a.inputPer1MUsd ?? 99) + 1;
+          const pb = b.isFree || b.provider === "ollama" ? 0 : (b.inputPer1MUsd ?? 99) + 1;
+          return pa - pb;
+        });
+      const model = candidates[0];
+      if (!model) return;
+      let title = "";
+      await streamDirect({
+        provider: model.provider,
+        modelId: model.id,
+        history: [{ role: "user", content: `Napisz tytuł rozmowy (3–6 słów, po polsku, bez cudzysłowów i kropki na końcu).\n\nPytanie: ${userText.slice(0, 500)}\n\nOdpowiedź: ${reply.slice(0, 500)}` }],
+        systemPrompt: "Odpowiadasz wyłącznie samym tytułem, bez komentarza.",
+        apiKey: model.provider === "ollama" ? "" : keysRef.current[model.provider] ?? "",
+        signal: AbortSignal.timeout(15_000),
+        acceptsImages: false,
+        onDelta: (t) => { title += t; },
+      });
+      title = title.replace(/^["'„“«\s]+|["'”“»\s.]+$/g, "").replace(/\s+/g, " ").slice(0, 60);
+      if (title.length < 3) return;
+      const latest = activeThreadRef.current;
+      if (!latest || latest.id !== threadId || latest.title !== autoTitle) return;
+      setThreads((prev) => prev.map((t) => (t.id === threadId && t.title === autoTitle ? { ...t, title } : t)));
+      window.setTimeout(() => syncThreadAfterTurn(threadId), 50);
+    } catch {
+      // tytuł automatyczny jest dodatkiem — zostaje tytuł z pierwszej wiadomości
+    }
+  };
+
   const executeSingleResponse = async ({
     threadId,
     assistantMsgId,
@@ -409,6 +467,7 @@ Zasady:
     autoRound?: number;
     existingController?: AbortController;
   }) => {
+    let titleReply = "";
     const controller = existingController ?? new AbortController();
     abortRef.current = controller;
     setIsBusy(true);
@@ -469,6 +528,7 @@ Zasady:
         },
         onSuccess: ({ model, reply, tokens, inputTokens, outputTokens, ms }) => {
           turnSucceededReply = reply;
+          titleReply = reply;
           turnSucceededModelName = model.name;
           turnSucceededProvider = model.provider;
           onModelIssue?.(model.id, null);
@@ -634,6 +694,7 @@ Zasady:
         setIsBusy(false);
         syncThreadAfterTurn(threadId, removedMessageIds);
         textareaRef.current?.focus();
+        if (titleReply) void maybeAutoTitle(threadId, titleReply);
       }
     }
   };
@@ -999,6 +1060,9 @@ Zasady:
     const historyForApi = buildApiHistoryFromMessages(historySlice);
 
     setRetryMenuMsgId(null);
+    // Poprzednia odpowiedź zostaje jako wariant — można do niej wrócić strzałkami pod odpowiedzią.
+    const previous = activeThread.messages[msgIdx];
+    pushVariant(assistantMsgId, { content: previous.content, meta: previous.meta });
     const retryStartedAt = Date.now();
     setNowTick(retryStartedAt);
     updateThreadMessages(activeThread.id, (prev) => [

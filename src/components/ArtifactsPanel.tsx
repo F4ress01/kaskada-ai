@@ -14,19 +14,57 @@ import {
   Terminal,
   X,
   XCircle,
+  Send,
+  History,
 } from "lucide-react";
 import type { ArtifactItem } from "../types";
 import { makeId } from "../utils/chat";
 import { isPreviewableLang } from "./MarkdownContent";
-import { isTestCode, runTestsInSandbox, type TestRunReport } from "../services/testRunner";
+import { formatTestReport, isTestCode, runTestsInSandbox, type TestRunReport } from "../services/testRunner";
 
 const ARTIFACT_WIDTH_KEY = "kaskada_artifact_width_v1";
+const VERSIONS_KEY = "kaskada_artifact_versions_v1";
+const MAX_VERSIONS = 12;
+
+interface ArtifactVersion {
+  at: number;
+  code: string;
+  label: string;
+}
+
+/** Wersje łączy rodzaj i tytuł podglądu, więc kolejne wersje tej samej rzeczy trafiają do jednej historii. */
+function versionKey(a: { lang: string; title: string }): string {
+  return `${a.lang.toLowerCase()}:${a.title}`;
+}
+
+function loadVersions(id: string): ArtifactVersion[] {
+  try {
+    const all = JSON.parse(localStorage.getItem(VERSIONS_KEY) || "{}") as Record<string, ArtifactVersion[]>;
+    return Array.isArray(all[id]) ? all[id] : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveVersions(id: string, versions: ArtifactVersion[]): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(VERSIONS_KEY) || "{}") as Record<string, ArtifactVersion[]>;
+    all[id] = versions;
+    const ids = Object.keys(all);
+    if (ids.length > 60) delete all[ids[0]];
+    localStorage.setItem(VERSIONS_KEY, JSON.stringify(all));
+  } catch {
+    // ignore — historia wersji jest dodatkiem
+  }
+}
 
 interface ArtifactsPanelProps {
   artifact: ArtifactItem | null;
   theme?: "dark" | "light";
   onResizingChange?: (resizing: boolean) => void;
   onClose: () => void;
+  /** Wysyła wiadomość do czatu (np. wynik testów do poprawy przez model). */
+  onSendToModel?: (text: string) => void;
 }
 
 type DeviceViewport = "full" | "tablet" | "mobile";
@@ -78,6 +116,7 @@ export function ArtifactsPanel({
   theme = "dark",
   onResizingChange,
   onClose,
+  onSendToModel,
 }: ArtifactsPanelProps) {
   const canPreview = artifact ? isPreviewableLang(artifact.lang) : false;
   const isSvg = artifact?.lang.toLowerCase() === "svg";
@@ -98,6 +137,8 @@ export function ArtifactsPanel({
   const [htmlLogs, setHtmlLogs] = useState<HtmlConsoleEntry[]>([]);
   const [testReport, setTestReport] = useState<TestRunReport | null>(null);
   const latestWidthRef = useRef<number | null>(null);
+  const [versions, setVersions] = useState<ArtifactVersion[]>([]);
+  const [versionsOpen, setVersionsOpen] = useState(false);
 
   const channelId = useMemo(() => makeId(), [artifact?.id, runNonce]);
 
@@ -118,6 +159,16 @@ export function ArtifactsPanel({
     const testCandidate =
       artifact.mode === "test" || (!previewable && isTestCode(artifact.lang, artifact.code));
     setDraftCode(artifact.code);
+    {
+      const stored = loadVersions(versionKey(artifact));
+      const base = stored.length ? stored : [{ at: Date.now(), code: artifact.code, label: "Oryginał" }];
+      // Jeśli model przysłał nowszą wersję pod tym samym identyfikatorem, dopisujemy ją do historii.
+      const last = base[base.length - 1];
+      const next = last.code === artifact.code ? base : [...base, { at: Date.now(), code: artifact.code, label: "Od modelu" }].slice(-MAX_VERSIONS);
+      setVersions(next);
+      saveVersions(versionKey(artifact), next);
+      setVersionsOpen(false);
+    }
     setTab(artifact.mode === "code" ? "code" : previewable || testCandidate ? "preview" : "code");
     setHtmlLogs([]);
     setTestReport(null);
@@ -223,6 +274,11 @@ export function ArtifactsPanel({
   };
 
   const handleRerun = () => {
+    if (artifact && versions.length > 0 && versions[versions.length - 1].code !== draftCode) {
+      const next = [...versions, { at: Date.now(), code: draftCode, label: "Własna edycja" }].slice(-MAX_VERSIONS);
+      setVersions(next);
+      saveVersions(versionKey(artifact), next);
+    }
     setHtmlLogs([]);
     setTab("preview");
     setRunNonce((n) => n + 1);
@@ -275,6 +331,34 @@ export function ArtifactsPanel({
               <RotateCw size={12} />
               <span className="artifacts-btn-label">{isTestMode ? "Uruchom" : "Odśwież"}</span>
             </button>
+          )}
+          {versions.length > 1 && (
+            <div className="artifacts-versions">
+              <button type="button" className="icon-btn-sm" onClick={() => setVersionsOpen((v) => !v)} aria-expanded={versionsOpen} title="Historia wersji">
+                <History size={12} />
+                <span className="artifacts-btn-label">Wersje ({versions.length})</span>
+              </button>
+              {versionsOpen && (
+                <div className="k-menu artifacts-versions-menu" role="menu">
+                  {[...versions].reverse().map((v, i) => (
+                    <button
+                      key={v.at + "-" + i}
+                      type="button"
+                      className={`k-menu-item ${v.code === draftCode ? "is-on" : ""}`}
+                      onClick={() => {
+                        setDraftCode(v.code);
+                        setVersionsOpen(false);
+                        setHtmlLogs([]);
+                        setRunNonce((n) => n + 1);
+                      }}
+                    >
+                      <span>{v.label}</span>
+                      <span className="k-faint" style={{ marginLeft: "auto" }}>{new Date(v.at).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" })}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           <button type="button" className="icon-btn-sm" onClick={handleCopy} title="Kopiuj kod">
             {copied ? <Check size={12} /> : <Copy size={12} />}
@@ -462,6 +546,26 @@ export function ArtifactsPanel({
 
             {testReport?.errorMessage && (
               <div className="test-error-banner font-mono">{testReport.errorMessage}</div>
+            )}
+
+            {testReport && testReport.status !== "running" && onSendToModel && (
+              <div className="test-feedback-bar">
+                <span>{testReport.failed > 0 || testReport.status === "error" ? "Pokaż ten wynik modelowi, żeby poprawił kod." : "Chcesz, żeby model dopisał kolejne przypadki?"}</span>
+                <button
+                  type="button"
+                  className="icon-btn-sm is-lit"
+                  onClick={() => {
+                    const bad = testReport.failed > 0 || testReport.status === "error";
+                    onSendToModel(
+                      `Uruchomiłem testy w przeglądarce:\n\n\`\`\`text\n${formatTestReport(testReport)}\n\`\`\`\n\n${bad ? "Popraw kod tak, aby testy przechodziły, i pokaż pełną poprawioną wersję." : "Wszystkie przeszły. Dopisz brakujące przypadki brzegowe."}`
+                    );
+                    onClose();
+                  }}
+                >
+                  <Send size={12} />
+                  <span>{testReport.failed > 0 || testReport.status === "error" ? "Popraw błędy" : "Wyślij wynik"}</span>
+                </button>
+              </div>
             )}
 
             <div className="test-cases-scroll">

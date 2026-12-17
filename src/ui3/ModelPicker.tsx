@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, KeyRound, SlidersHorizontal } from "lucide-react";
 import { CascadePopover } from "../components/CascadePopover";
 import { hasKeyForProvider, isExhausted } from "../services/cascade";
@@ -19,6 +19,11 @@ export function ModelPicker({ app }: { app: AppController }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const close = () => setModelMenuOpen(false);
+  useEffect(() => {
+    const open = () => setModelMenuOpen(true);
+    window.addEventListener("kaskada:picker", open);
+    return () => window.removeEventListener("kaskada:picker", open);
+  }, [setModelMenuOpen]);
   useDismiss(ref, modelMenuOpen && !advanced, close);
 
   const families = Array.from(new Set(models.filter((m) => m.enabled).map((m) => m.family || "Inne")));

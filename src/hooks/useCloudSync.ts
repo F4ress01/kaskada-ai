@@ -1,9 +1,12 @@
+import { applyExtras, collectExtras, decideExtrasSync, EXTRAS_EVENT, getExtrasTs } from "../utils/extras";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import { auth } from "../firebase";
 import {
   loadCloudThreadMessages,
+  loadCloudExtras,
   loadUserCloudData,
+  saveCloudExtras,
   saveCloudUserPreferences,
   syncCloudThreadFull,
 } from "../services/firebaseSync";
@@ -122,6 +125,14 @@ export function useCloudSync({
         setKeys(cloud.keys);
         saveKeys(cloud.keys);
       }
+      try {
+        const remote = await loadCloudExtras(targetUser.uid);
+        const action = decideExtrasSync(getExtrasTs(), remote ? remote.clientUpdatedAt : null);
+        if (action === "pull" && remote) applyExtras(remote.payload, remote.clientUpdatedAt);
+        else if (action === "push") await saveCloudExtras(targetUser.uid, collectExtras(), getExtrasTs());
+      } catch {
+        // projekty/pamięć zostają lokalne, reszta synchronizacji działa dalej
+      }
       setGroups(cloud.groups);
       saveGroups(cloud.groups);
       setCustomPresets(cloud.presets);
@@ -176,6 +187,22 @@ export function useCloudSync({
     return () => unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!canCloudSync || !user) return;
+    let timer = 0;
+    const onChange = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void saveCloudExtras(user.uid, collectExtras(), getExtrasTs()).catch(() => {});
+      }, 2500);
+    };
+    window.addEventListener(EXTRAS_EVENT, onChange);
+    return () => {
+      window.removeEventListener(EXTRAS_EVENT, onChange);
+      window.clearTimeout(timer);
+    };
+  }, [canCloudSync, user]);
 
   useEffect(() => {
     saveProfileName(profileName);

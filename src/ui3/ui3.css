@@ -38,7 +38,7 @@
   --border: rgba(20, 20, 20, 0.09);
   --border-strong: rgba(20, 20, 20, 0.17);
   --text: #18191b;
-  --text-muted: #6a6e75;
+  --text-muted: #5f636a;
   --accent: #0f766e;
   --accent-hover: #0b5f58;
   --k-accent-ink: #ffffff;
@@ -104,15 +104,18 @@
 .k-menu {
   position: absolute; z-index: 40; min-width: 210px; padding: 6px; border-radius: 14px;
   background: var(--bg-elevated); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+  max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain;
 }
 .k-menu-item {
   display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; font-size: 13.5px;
   padding: 8px 10px; border-radius: 9px; border: none; background: transparent; color: var(--text); cursor: pointer;
 }
-.k-menu-item:hover:not(:disabled) { background: var(--surface-subtle-hover); }
+.k-menu-item:hover:not(:disabled), .k-menu-item:focus-visible { background: var(--surface-subtle-hover); }
 .k-menu-item:disabled { opacity: .45; cursor: not-allowed; }
 .k-menu-item.is-on { color: var(--accent); }
 .k-menu-item.is-danger { color: #f28b82; }
+:root[data-ui="new"][data-theme="light"] .k-menu-item.is-danger, :root[data-ui="new"][data-theme="light"] .k-act.is-danger, :root[data-ui="new"][data-theme="light"] .k-btn.is-danger { color: #b91c1c; }
+:root[data-ui="new"][data-theme="light"] .k-btn.is-danger { border-color: rgba(185, 28, 28, .4); }
 .k-menu-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); padding: 8px 10px 4px; }
 .k-menu-sep { height: 1px; background: var(--border); margin: 6px 4px; }
 .k-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }

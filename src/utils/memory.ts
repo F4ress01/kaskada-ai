@@ -1,3 +1,4 @@
+import { touchExtras } from "./extras";
 /** Pamięć: krótkie fakty o użytkowniku, dołączane do instrukcji systemowej w każdej rozmowie. Trzymane tylko lokalnie. */
 const KEY = "kaskada_memory_v1";
 export const MAX_MEMORY_ITEMS = 40;
@@ -23,6 +24,7 @@ export function loadMemory(): MemoryItem[] {
 function save(items: MemoryItem[]): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(items));
+    touchExtras();
   } catch {
     // ignore
   }

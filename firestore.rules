@@ -129,6 +129,22 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidExtras(data, userId) {
+      return data.keys().hasAll(['ownerId', 'payload', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'payload', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.payload is string &&
+        data.payload.size() >= 1 &&
+        data.payload.size() <= 700000 &&
+        data.clientUpdatedAt is number &&
+        data.clientUpdatedAt >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidChatThread(data, userId) {
       return data.keys().hasAll([
           'ownerId', 'title', 'groupId', 'clientUpdatedAt', 'createdAt', 'updatedAt'
@@ -333,6 +349,28 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'prompt', 'updatedAt'])
           );
         allow delete: if isValidId(userId) && isValidId(presetId) && isVerifiedOwner(userId) && hasValidUserParent(userId);
+      }
+
+      match /extras/{extrasId} {
+        allow get: if isValidId(userId) && extrasId == 'workspace' && isVerifiedOwner(userId) && hasValidUserParent(userId);
+        allow list: if false;
+        allow create: if isValidId(userId) &&
+          extrasId == 'workspace' &&
+          isVerifiedOwner(userId) &&
+          isValidExtras(incoming(), userId) &&
+          hasValidUserParent(userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) &&
+          extrasId == 'workspace' &&
+          isVerifiedOwner(userId) &&
+          isValidExtras(incoming(), userId) &&
+          hasValidUserParent(userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'clientUpdatedAt', 'updatedAt']);
+        allow delete: if isValidId(userId) && extrasId == 'workspace' && isVerifiedOwner(userId) && hasValidUserParent(userId);
       }
 
       match /threads/{threadId} {

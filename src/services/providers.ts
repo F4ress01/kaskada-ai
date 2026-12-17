@@ -1,5 +1,6 @@
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
 import { getConfiguredApiBaseUrl, buildApiUrl, shouldProbeBackend } from "./apiBase";
+import { buildSearchContext, formatSources, isWebSearchOn, providerSupportsWebSearch, searchWikipedia, type WebSource } from "../utils/webSearch";
 import {
   listOllamaModels,
   NETWORK_ERROR_STATUS,
@@ -253,16 +254,32 @@ export async function streamFromModel(params: StreamParams): Promise<StreamResul
   const apiKey = model.provider === "ollama" ? "" : keys[model.provider] ?? "";
   const typer = createSmoothTextStreamer(onChunk, signal);
 
+  // Dostawcy bez własnego wyszukiwania dostają wyniki z Wikipedii dołączone do ostatniego pytania.
+  let effectiveParams = params;
+  let wikiSources: WebSource[] = [];
+  if (isWebSearchOn() && !providerSupportsWebSearch(model.provider) && model.provider !== "ollama") {
+    const lastUserIdx = [...history].map((h) => h.role).lastIndexOf("user");
+    if (lastUserIdx >= 0) {
+      const found = await searchWikipedia(history[lastUserIdx].content, signal);
+      const context = buildSearchContext(found);
+      if (context) {
+        wikiSources = found.map((r) => ({ title: `${r.title} — Wikipedia`, url: r.url }));
+        const patched = history.map((h, i) => (i === lastUserIdx ? { ...h, content: `${context}\n\n[PYTANIE]\n${h.content}` } : h));
+        effectiveParams = { ...params, history: patched };
+      }
+    }
+  }
+
   let result: DirectStreamResult;
   try {
     if (model.provider === "gemini") {
-      result = await streamViaProxy(params, apiKey, (t) => typer.push(t));
+      result = await streamViaProxy(effectiveParams, apiKey, (t) => typer.push(t));
     } else {
       try {
         result = await streamDirect({
           provider: model.provider,
           modelId: model.id,
-          history,
+          history: effectiveParams.history,
           systemPrompt,
           apiKey,
           signal,
@@ -278,7 +295,7 @@ export async function streamFromModel(params: StreamParams): Promise<StreamResul
           model.provider !== "ollama" &&
           hasBackend;
         if (!canProxy) throw err;
-        result = await streamViaProxy(params, apiKey, (t) => typer.push(t));
+        result = await streamViaProxy(effectiveParams, apiKey, (t) => typer.push(t));
       }
     }
   } catch (err) {
@@ -289,6 +306,7 @@ export async function streamFromModel(params: StreamParams): Promise<StreamResul
   const ms = Math.round(performance.now() - start);
   let reply = await typer.finish();
   if (!reply) reply = "(Brak treści odpowiedzi)";
+  if (wikiSources.length > 0) reply += formatSources(wikiSources);
   if (result.truncated) reply += TRUNCATED_NOTE;
   return {
     reply,

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Brain, Globe, FileText, Github, Mic, Paperclip, Plus, Scale, SlidersHorizontal, Square, Wallet, X, Zap } from "lucide-react";
+import { ArrowUp, Bot, Brain, Globe, FileText, Github, Mic, Paperclip, Plus, Scale, SlidersHorizontal, Square, Wallet, X, Zap } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
-import { getFileContent, getStoredGitHubToken } from "../services/githubService";
+import { fetchPullRequestDiff, getFileContent, getStoredGitHubToken, parsePullRequestRef } from "../services/githubService";
 import { formatBytes } from "../utils/attachments";
 import { estimateThreadContextTokens, formatContextTokensLabel } from "../utils/chat";
 import { saveActiveGithubRepo, saveSystemPrompt } from "../utils/storage";
@@ -10,6 +10,7 @@ import { ModelPicker } from "./ModelPicker";
 import { useDismiss } from "./useDismiss";
 import { openModelPicker, openSheet } from "./bus";
 import { addMemory } from "../utils/memory";
+import { isAgentMode, setAgentMode } from "../utils/agent";
 import { isWebSearchOn, providerSupportsWebSearch, setWebSearchOn } from "../utils/webSearch";
 import { canDictate, startDictation, type Dictation } from "../utils/speech";
 
@@ -40,6 +41,35 @@ export function Composer({ app }: { app: AppController }) {
     { name: "pamiętaj", hint: "Zapisz fakt w pamięci", run: (arg) => { if (arg.trim()) { addMemory(arg); showToast("Zapisano w pamięci", "success"); } else openSheet("memory"); } },
     { name: "pamięć", hint: "Pokaż pamięć", run: () => openSheet("memory") },
     { name: "koszty", hint: "Koszty i zużycie", run: () => openSheet("usage") },
+    {
+      name: "pr",
+      hint: "Przegląd Pull Requesta (wklej link)",
+      run: (arg) => {
+        const ref = parsePullRequestRef(arg);
+        if (!ref) { setAttachmentNotice("Użyj: /pr https://github.com/właściciel/repo/pull/12"); return; }
+        void (async () => {
+          try {
+            setAttachmentNotice(`Pobieram PR #${ref.number}…`);
+            const pr = await fetchPullRequestDiff(ref.owner, ref.repo, ref.number, getStoredGitHubToken());
+            setAttachmentNotice("");
+            const att = {
+              id: `pr-${ref.owner}-${ref.repo}-${ref.number}`,
+              name: `${ref.repo}-pr-${ref.number}.diff`,
+              mimeType: "text/x-diff",
+              kind: "text" as const,
+              size: pr.diff.length,
+              textContent: `Pull Request ${ref.owner}/${ref.repo}#${ref.number}: ${pr.title}\nAutor: ${pr.author}, ${pr.head} → ${pr.base}, plików: ${pr.changedFiles}, +${pr.additions} −${pr.deletions}\n\nOpis:\n${pr.body || "(brak)"}\n\n${pr.diff}`,
+            };
+            void sendText(
+              `Zrób przegląd tego Pull Requesta (${pr.title}). Podaj: 1) krótkie streszczenie zmian, 2) błędy i ryzyka z odwołaniem do pliku, 3) uwagi o jakości i testach, 4) co poprawić przed scaleniem.${pr.truncated ? " Uwaga: diff został ucięty." : ""}`,
+              [att]
+            );
+          } catch (err) {
+            setAttachmentNotice(err instanceof Error ? err.message : "Nie udało się pobrać PR.");
+          }
+        })();
+      },
+    },
     { name: "eksport", hint: "Eksportuj rozmowę (.md)", run: () => void handleExportMarkdown() },
   ];
   const [slashIndex, setSlashIndex] = useState(0);
@@ -60,6 +90,7 @@ export function Composer({ app }: { app: AppController }) {
   };
 
   const [webSearch, setWebSearch] = useState(isWebSearchOn);
+  const [agent, setAgent] = useState(isAgentMode);
   const webSupported = providerSupportsWebSearch(currentModel?.provider);
 
   // ---- Dyktowanie ----
@@ -315,7 +346,7 @@ export function Composer({ app }: { app: AppController }) {
                 role="option"
                 aria-selected={i === slashIndex}
                 className={`k-slash-item ${i === slashIndex ? "is-active" : ""}`}
-                onMouseDown={(e) => { e.preventDefault(); c.run(""); setPrompt(""); }}
+                onMouseDown={(e) => { e.preventDefault(); if (c.name === "pr") { setPrompt("/pr "); textareaRef.current?.focus(); return; } c.run(""); setPrompt(""); }}
               >
                 <code>/{c.name}</code>
                 <small>{c.hint}</small>
@@ -338,7 +369,7 @@ export function Composer({ app }: { app: AppController }) {
               if (e.key === "Enter" || e.key === "Tab") {
                 e.preventDefault();
                 const c = slashItems[slashIndex];
-                if (c.name === "pamiętaj" && e.key === "Tab") { setPrompt("/pamiętaj "); return; }
+                if (c.name === "pr" || (c.name === "pamiętaj" && e.key === "Tab")) { setPrompt(`/${c.name} `); return; }
                 c.run("");
                 setPrompt("");
                 return;
@@ -362,7 +393,7 @@ export function Composer({ app }: { app: AppController }) {
           <div className="k-plus" ref={plusRef}>
             <button
               type="button"
-              className={`k-icon-btn ${systemPrompt.trim() || compareMode || webSearch ? "is-on" : ""}`}
+              className={`k-icon-btn ${systemPrompt.trim() || compareMode || webSearch || agent ? "is-on" : ""}`}
               aria-label="Więcej opcji"
               aria-expanded={plusOpen}
               onClick={() => setPlusOpen((v) => !v)}
@@ -429,17 +460,26 @@ export function Composer({ app }: { app: AppController }) {
                 <button
                   type="button"
                   className={`k-menu-item ${webSearch ? "is-on" : ""}`}
-                  title="Działa z modelami Claude i przez OpenRouter"
+                  title="Claude i OpenRouter: pełne wyszukiwanie. Inne modele: wyniki z Wikipedii"
                   onClick={() => {
                     const next = !webSearch;
                     setWebSearch(next);
                     setWebSearchOn(next);
                     setPlusOpen(false);
-                    if (next && !webSupported) setAttachmentNotice("Wyszukiwanie w sieci działa z modelami Claude i przez OpenRouter. Z tym modelem odpowiedź powstanie bez wyszukiwania.");
+                    if (next && !webSupported) setAttachmentNotice("Ten model nie ma własnego wyszukiwania — dołączę wyniki z Wikipedii. Pełne wyszukiwanie w sieci mają modele Claude i OpenRouter.");
                   }}
                 >
                   <Globe size={15} /> {webSearch ? "Szukanie w sieci: włączone" : "Szukaj w sieci"}
                   {webSearch && <span className="k-dot" />}
+                </button>
+                <button
+                  type="button"
+                  className={`k-menu-item ${agent ? "is-on" : ""}`}
+                  title="Aplikacja sama uruchamia testy z odpowiedzi i odsyła błędy modelowi do poprawy (do 3 rund)"
+                  onClick={() => { const next = !agent; setAgent(next); setAgentMode(next); setPlusOpen(false); }}
+                >
+                  <Bot size={15} /> {agent ? "Tryb agenta: włączony" : "Tryb agenta"}
+                  {agent && <span className="k-dot" />}
                 </button>
                 <div className="k-menu-sep" />
                 <button type="button" className="k-menu-item" onClick={() => { setPlusOpen(false); openSheet("memory"); }}>

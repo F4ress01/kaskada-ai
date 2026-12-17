@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, Check, ChevronLeft, ChevronRight, Copy, Pencil, RefreshCw, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDown, Check, GitBranch, ChevronLeft, ChevronRight, Copy, Pencil, RefreshCw, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { getProviderTone, ProviderLogo } from "../components/ProviderLogo";
 import type { AppController } from "../hooks/useAppController";
@@ -30,7 +30,7 @@ export function Conversation({ app }: { app: AppController }) {
     messages, models, readyModels, modelIssues, currentModel, isBusy, nowTick, compareMode, chatScrollRef, chatEndRef,
     copiedMsgId, retryMenuMsgId, setRetryMenuMsgId, editingMsgId, setEditingMsgId, editingDraft, setEditingDraft,
     setActiveArtifact, setGithubModalOpen, handleCopyMessage, handleRetryWithModel, handleSaveEditedPrompt,
-    handleSelectCompareWinner, handleDeleteMessage, activeThreadId, updateThreadMessages, syncThreadAfterTurn,
+    handleSelectCompareWinner, handleDeleteMessage, handleBranchThread, activeThreadId, updateThreadMessages, syncThreadAfterTurn,
   } = app;
   const [variantTick, setVariantTick] = useState(0);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -252,6 +252,11 @@ export function Conversation({ app }: { app: AppController }) {
                       ) : null;
                     })()}
                     <span className="k-acts">
+                      {!isBusy && (
+                        <button type="button" className="k-act" aria-label="Rozgałęź rozmowę" title="Nowa rozmowa od tego miejsca" onClick={() => handleBranchThread(msg.id)}>
+                          <GitBranch size={14} />
+                        </button>
+                      )}
                       {!isBusy && readyModels.length > 0 && (
                         <span className="k-retry" ref={retryMenuMsgId === msg.id ? retryRef : undefined}>
                           <button type="button" className="k-act" aria-label="Ponów innym modelem" title="Ponów innym modelem" onClick={() => setRetryMenuMsgId((c) => (c === msg.id ? null : msg.id))}>

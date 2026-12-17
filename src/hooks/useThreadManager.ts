@@ -218,6 +218,35 @@ export function useThreadManager({
     syncThreadAfterTurn(activeThread.id, [msgId]);
   };
 
+  /** Tworzy nową rozmowę z kopią wiadomości do wskazanej włącznie — można w niej pójść inną drogą, nic nie tracąc. */
+  const handleBranchThread = (msgId: string) => {
+    if (isBusy || !activeThread) return;
+    const idx = activeThread.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const now = Date.now();
+    const copied: ChatMessage[] = activeThread.messages.slice(0, idx + 1).map((m) => ({
+      ...m,
+      id: makeId(),
+      streaming: false,
+      streamingStartedAt: undefined,
+    }));
+    const base = activeThread.title.replace(/ · gałąź( \d+)?$/, "");
+    const siblings = threads.filter((t) => t.title === `${base} · gałąź` || t.title.startsWith(`${base} · gałąź `)).length;
+    const branch: ChatThread = {
+      id: sanitizeFirestoreId(makeId()),
+      title: siblings ? `${base} · gałąź ${siblings + 1}` : `${base} · gałąź`,
+      groupId: activeThread.groupId,
+      updatedAt: now,
+      messages: copied,
+      messagesLoaded: true,
+    };
+    setThreads((prev) => [branch, ...prev]);
+    setActiveThreadId(branch.id);
+    setActiveArtifact(null);
+    syncThreadAfterTurn(branch.id);
+    showToast("Utworzono gałąź rozmowy", "success");
+  };
+
   const startRenameThread = (thread: ChatThread, source: "sidebar" | "topbar") => {
     setRenamingState({ threadId: thread.id, source });
     setRenameDraft(thread.title);
@@ -332,6 +361,7 @@ export function useThreadManager({
     enterChat,
     handleDeleteThread,
     handleDeleteMessage,
+    handleBranchThread,
     startRenameThread,
     commitRenameThread,
     handleChangeThreadGroup,

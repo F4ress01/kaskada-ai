@@ -137,3 +137,16 @@ test("extractCodeBlocks wyciąga bloki kodu z językiem", () => {
   assert.equal(b[0].lang, "ts");
   assert.equal(b[1].code, "test('a',()=>{})");
 });
+
+import { decideExtrasSync, collectExtras } from "../src/utils/extras";
+test("decideExtrasSync wybiera kierunek synchronizacji", () => {
+  assert.equal(decideExtrasSync(0, null), "none");
+  assert.equal(decideExtrasSync(5, null), "push");
+  assert.equal(decideExtrasSync(5, 9), "pull");
+  assert.equal(decideExtrasSync(9, 5), "push");
+  assert.equal(decideExtrasSync(5, 5), "none");
+});
+test("collectExtras zwraca JSON z trzema sekcjami", () => {
+  const p = JSON.parse(collectExtras());
+  assert.deepEqual(Object.keys(p).sort(), ["memory", "projects", "usageLog"]);
+});

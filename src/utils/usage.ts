@@ -1,3 +1,4 @@
+import { touchExtras } from "./extras";
 /** Miesięczny licznik kosztów, zapisywany tylko w tej przeglądarce. */
 const USAGE_STORAGE = "cascade_ts_usage_v1";
 
@@ -63,6 +64,7 @@ export function appendUsageLog(entry: UsageLogEntry): void {
   try {
     const log = [...loadUsageLog(), entry].slice(-MAX_LOG_ENTRIES);
     localStorage.setItem(USAGE_LOG_STORAGE, JSON.stringify(log));
+    touchExtras();
   } catch {
     // ignore
   }

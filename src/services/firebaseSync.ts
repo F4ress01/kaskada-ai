@@ -874,3 +874,39 @@ export async function syncCloudThreadFull(
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
+
+export interface CloudExtras {
+  payload: string;
+  clientUpdatedAt: number;
+}
+
+export async function loadCloudExtras(uid: string): Promise<CloudExtras | null> {
+  const path = `users/${uid}/extras/workspace`;
+  try {
+    const snap = await getDoc(doc(db, "users", uid, "extras", "workspace"));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const payload = await decryptCloudString(uid, data.payload, "extras:workspace");
+    if (!payload) return null;
+    return { payload, clientUpdatedAt: Number(data.clientUpdatedAt) || 0 };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function saveCloudExtras(uid: string, payloadJson: string, clientUpdatedAt: number): Promise<void> {
+  const path = `users/${uid}/extras/workspace`;
+  const ref = doc(db, "users", uid, "extras", "workspace");
+  const payload = await encryptCloudString(uid, payloadJson, "extras:workspace");
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, { ownerId: uid, payload, clientUpdatedAt, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    } else {
+      await updateDoc(ref, { payload, clientUpdatedAt, updatedAt: serverTimestamp() });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}

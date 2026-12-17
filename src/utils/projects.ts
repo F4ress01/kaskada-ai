@@ -1,3 +1,4 @@
+import { touchExtras } from "./extras";
 /**
  * Projekt = grupa rozmów + własna instrukcja i (opcjonalnie) repozytorium.
  * Dodatkowe ustawienia trzymamy lokalnie obok grup, żeby nie zmieniać schematu danych w chmurze.
@@ -33,6 +34,7 @@ export function saveProject(groupId: string, settings: ProjectSettings): void {
     if (!clean.instructions && !clean.repo) delete all[groupId];
     else all[groupId] = clean;
     localStorage.setItem(KEY, JSON.stringify(all));
+    touchExtras();
   } catch {
     // brak miejsca w storage — ustawienia projektu nie zostaną zapisane
   }
@@ -43,6 +45,7 @@ export function removeProject(groupId: string): void {
     const all = read();
     delete all[groupId];
     localStorage.setItem(KEY, JSON.stringify(all));
+    touchExtras();
   } catch {
     // ignore
   }

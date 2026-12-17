@@ -214,6 +214,10 @@
       "schema": { "$ref": "#/entities/SystemPromptPreset" },
       "description": "Zapisane instrukcje systemowe użytkownika."
     },
+    "/users/{userId}/extras/{extrasId}": {
+      "schema": { "type": "object", "properties": { "ownerId": {"type":"string"}, "payload": {"type":"string"}, "clientUpdatedAt": {"type":"number"} } },
+      "description": "Zaszyfrowany pakiet projektów, pamięci i dziennika kosztów (dokument 'workspace')."
+    },
     "/users/{userId}/threads/{threadId}": {
       "schema": { "$ref": "#/entities/ChatThread" },
       "description": "Rozmowy należące do użytkownika."

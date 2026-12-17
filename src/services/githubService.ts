@@ -844,3 +844,68 @@ export async function fetchRepoTree(
   }
   return [];
 }
+
+export interface PullRequestDiff {
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  author: string;
+  base: string;
+  head: string;
+  body: string;
+  changedFiles: number;
+  additions: number;
+  deletions: number;
+  diff: string;
+  truncated: boolean;
+}
+
+const MAX_PR_DIFF_CHARS = 120_000;
+
+/** Rozpoznaje adres PR (https://github.com/o/r/pull/12) albo skrót o/r#12. */
+export function parsePullRequestRef(input: string): { owner: string; repo: string; number: number } | null {
+  const text = input.trim();
+  const url = /github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/.exec(text);
+  if (url) return { owner: url[1], repo: url[2], number: Number(url[3]) };
+  const short = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/.exec(text);
+  if (short) return { owner: short[1], repo: short[2], number: Number(short[3]) };
+  return null;
+}
+
+/** Pobiera opis i różnice Pull Requesta do przeglądu przez model (publiczne repozytoria działają bez tokenu). */
+export async function fetchPullRequestDiff(owner: string, repo: string, number: number, token = ""): Promise<PullRequestDiff> {
+  const base = `${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${number}`;
+  const auth: Record<string, string> = token ? { Authorization: `Bearer ${token.trim()}` } : {};
+  const metaRes = await fetch(base, { headers: { ...auth, Accept: "application/vnd.github+json" } });
+  if (!metaRes.ok) {
+    throw new GitHubHttpError(
+      metaRes.status === 404
+        ? "Nie znaleziono Pull Requesta (prywatne repozytorium wymaga połączonego konta GitHub)."
+        : `Nie udało się pobrać Pull Requesta (${metaRes.status}).`,
+      metaRes.status
+    );
+  }
+  const meta = (await metaRes.json()) as {
+    title?: string; body?: string | null; user?: { login?: string }; base?: { ref?: string }; head?: { ref?: string };
+    changed_files?: number; additions?: number; deletions?: number;
+  };
+  const diffRes = await fetch(base, { headers: { ...auth, Accept: "application/vnd.github.v3.diff" } });
+  if (!diffRes.ok) throw new GitHubHttpError(`Nie udało się pobrać zmian PR (${diffRes.status}).`, diffRes.status);
+  let diff = await diffRes.text();
+  const truncated = diff.length > MAX_PR_DIFF_CHARS;
+  if (truncated) diff = `${diff.slice(0, MAX_PR_DIFF_CHARS)}\n[...diff ucięty — PR jest większy niż limit ${MAX_PR_DIFF_CHARS} znaków]`;
+  return {
+    owner, repo, number,
+    title: meta.title ?? "",
+    author: meta.user?.login ?? "",
+    base: meta.base?.ref ?? "",
+    head: meta.head?.ref ?? "",
+    body: (meta.body ?? "").slice(0, 4000),
+    changedFiles: meta.changed_files ?? 0,
+    additions: meta.additions ?? 0,
+    deletions: meta.deletions ?? 0,
+    diff,
+    truncated,
+  };
+}

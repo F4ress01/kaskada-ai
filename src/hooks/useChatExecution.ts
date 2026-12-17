@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type MutableRefObject, type SetStateAction } from "react";
 import { composeSystemPrompt } from "../utils/context";
 import { pushVariant } from "../utils/versions";
+import { extractCodeBlocks, isAgentMode, MAX_AGENT_TEST_ROUNDS } from "../utils/agent";
+import { formatTestReport, isTestCode, runTestsInSandbox, type TestRunReport } from "../services/testRunner";
 import type { GitHubAutoActionState } from "../components/RepoFileContext";
 import { extractLatestArtifact } from "../components/MarkdownContent";
 import type { AccountSettingsSection } from "../components/AccountSettingsModal";
@@ -36,6 +38,24 @@ import { saveCompareModelIds } from "../utils/storage";
 import { addUsage, appendUsageLog, saveUsage, type UsageLedger } from "../utils/usage";
 
 const MAX_AUTO_GITHUB_ROUNDS = 5;
+
+/** Uruchamia testy i czeka na wynik (albo anulowanie / limit czasu). */
+function runTestsOnce(lang: string, code: string, signal: AbortSignal): Promise<TestRunReport | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (r: TestRunReport | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(r);
+    };
+    const cancel = runTestsInSandbox(lang, code, (report) => {
+      if (report.status !== "running") done(report);
+    });
+    const timer = window.setTimeout(() => { cancel(); done(null); }, 15_000);
+    signal.addEventListener("abort", () => { cancel(); done(null); }, { once: true });
+  });
+}
 
 interface UseChatExecutionOptions {
   isBusy: boolean;
@@ -489,6 +509,7 @@ Zasady:
       };
 
       let turnSucceededReply = "";
+      let continuedByGithub = false;
       let turnSucceededModelName: string | undefined;
       let turnSucceededProvider: ModelConfig["provider"] | undefined;
       let turnWasAborted = false;
@@ -675,10 +696,59 @@ Zasady:
               },
             ];
 
+            continuedByGithub = true;
             await executeSingleResponse({
               threadId,
               assistantMsgId: nextAssistantMsgId,
               historyForApi: nextHistory,
+              forcedModelId,
+              forcedSwitchMode,
+              removedMessageIds,
+              autoRound: autoRound + 1,
+              existingController: controller,
+            });
+          }
+        }
+      }
+
+      // Tryb agenta: uruchom testy z odpowiedzi i odeślij modelowi błędy (do kilku rund).
+      if (
+        !continuedByGithub &&
+        !controller.signal.aborted &&
+        !turnWasAborted &&
+        turnSucceededReply &&
+        isAgentMode() &&
+        autoRound < MAX_AGENT_TEST_ROUNDS
+      ) {
+        const testBlock = extractCodeBlocks(turnSucceededReply).find((b) => isTestCode(b.lang, b.code));
+        if (testBlock) {
+          const report = await runTestsOnce(testBlock.lang, testBlock.code, controller.signal);
+          if (report && !controller.signal.aborted && (report.failed > 0 || report.status === "error")) {
+            const followUpContent = `Automatycznie uruchomiłem Twoje testy (runda ${autoRound + 1}/${MAX_AGENT_TEST_ROUNDS}):\n\n\`\`\`text\n${formatTestReport(report)}\n\`\`\`\n\nPopraw kod tak, aby testy przechodziły, i pokaż pełną poprawioną wersję razem z testami.`;
+            const nextAssistantMsgId = makeId();
+            const nextStartedAt = Date.now();
+            setNowTick(nextStartedAt);
+            updateThreadMessages(threadId, (prev) => [
+              ...prev,
+              { id: makeId(), kind: "user", content: followUpContent },
+              {
+                id: nextAssistantMsgId,
+                kind: "assistant",
+                content: "",
+                streaming: true,
+                streamingModelName: turnSucceededModelName,
+                streamingProvider: turnSucceededProvider,
+                streamingStartedAt: nextStartedAt,
+              },
+            ]);
+            await executeSingleResponse({
+              threadId,
+              assistantMsgId: nextAssistantMsgId,
+              historyForApi: [
+                ...historyForApi,
+                { role: "assistant", content: turnSucceededReply },
+                { role: "user", content: followUpContent },
+              ],
               forcedModelId,
               forcedSwitchMode,
               removedMessageIds,

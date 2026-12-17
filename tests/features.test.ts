@@ -113,3 +113,27 @@ test("czytanie na głos pomija kod i znaczniki Markdown", () => {
   assert.ok(!t.includes("**"));
   assert.match(t, /ważne/);
 });
+
+import { parsePullRequestRef } from "../src/services/githubService";
+import { buildSearchContext } from "../src/utils/webSearch";
+
+test("PR: rozpoznaje adres i skrót, odrzuca śmieci", () => {
+  assert.deepEqual(parsePullRequestRef("https://github.com/F4ress01/kaskada-ai/pull/11"), { owner: "F4ress01", repo: "kaskada-ai", number: 11 });
+  assert.deepEqual(parsePullRequestRef("o/r#7"), { owner: "o", repo: "r", number: 7 });
+  assert.equal(parsePullRequestRef("https://example.com/pull/1"), null);
+  assert.equal(parsePullRequestRef(""), null);
+});
+
+test("kontekst wyszukiwania: pusty bez wyników, z numeracją i adresami przy wynikach", () => {
+  assert.equal(buildSearchContext([]), "");
+  const c = buildSearchContext([{ title: "Kot", url: "https://pl.wikipedia.org/wiki/Kot", extract: "Kot domowy to..." }]);
+  assert.match(c, /1\. Kot \(https:\/\/pl\.wikipedia\.org\/wiki\/Kot\)/);
+});
+
+import { extractCodeBlocks } from "../src/utils/agent";
+test("extractCodeBlocks wyciąga bloki kodu z językiem", () => {
+  const b = extractCodeBlocks("a\n```ts\nconst x=1\n```\ntext\n```js\ntest('a',()=>{})\n```");
+  assert.equal(b.length, 2);
+  assert.equal(b[0].lang, "ts");
+  assert.equal(b[1].code, "test('a',()=>{})");
+});

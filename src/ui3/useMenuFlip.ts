@@ -58,18 +58,56 @@ export function placeMenu(el: HTMLElement): void {
   if (dx || dy) el.style.transform = `translate(${Math.round(dx)}px, ${Math.round(dy)}px)`;
 }
 
+const ITEM_SELECTOR = ".k-menu-item:not([disabled])";
+
+/** Role ARIA + fokus na pierwszej pozycji (poza menu z polem wyszukiwania, gdzie fokus ma zostać w polu). */
+export function prepareMenu(el: HTMLElement): void {
+  const isListbox = el.getAttribute("role") === "listbox";
+  if (!el.getAttribute("role")) el.setAttribute("role", "menu");
+  el.querySelectorAll<HTMLElement>(".k-menu-item").forEach((item) => {
+    if (!item.getAttribute("role")) item.setAttribute("role", isListbox ? "option" : "menuitem");
+    if (item.classList.contains("is-on") && !item.hasAttribute("aria-checked") && !isListbox) item.setAttribute("aria-checked", "true");
+  });
+  if (el.querySelector("input, textarea")) return;
+  const first = el.querySelector<HTMLElement>(ITEM_SELECTOR);
+  first?.focus({ preventScroll: true });
+}
+
+/** Strzałki / Home / End poruszają się po pozycjach otwartego menu; Tab nie gubi fokusu w ukrytych elementach. */
+export function handleMenuKey(e: KeyboardEvent): void {
+  const target = e.target as HTMLElement | null;
+  const menu = target?.closest<HTMLElement>(".k-menu");
+  if (!menu) return;
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+  if (!keys.includes(e.key)) return;
+  const items = Array.from(menu.querySelectorAll<HTMLElement>(ITEM_SELECTOR));
+  if (!items.length) return;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  }
+  e.preventDefault();
+  const idx = items.indexOf(document.activeElement as HTMLElement);
+  let next = 0;
+  if (e.key === "ArrowDown") next = idx < 0 ? 0 : (idx + 1) % items.length;
+  else if (e.key === "ArrowUp") next = idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length;
+  else if (e.key === "End") next = items.length - 1;
+  items[next].focus({ preventScroll: false });
+}
+
 export function useMenuFlip(): void {
   useEffect(() => {
     const observer = new MutationObserver((records) => {
       for (const rec of records) {
         rec.addedNodes.forEach((node) => {
           if (!(node instanceof HTMLElement)) return;
-          if (node.matches(".k-menu")) placeMenu(node);
-          node.querySelectorAll<HTMLElement>(".k-menu").forEach(placeMenu);
+          const menus = node.matches(".k-menu") ? [node] : [];
+          node.querySelectorAll<HTMLElement>(".k-menu").forEach((m) => menus.push(m));
+          menus.forEach((m) => { placeMenu(m); prepareMenu(m); });
         });
       }
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
+    document.addEventListener("keydown", handleMenuKey);
+    return () => { observer.disconnect(); document.removeEventListener("keydown", handleMenuKey); };
   }, []);
 }

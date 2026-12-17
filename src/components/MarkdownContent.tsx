@@ -2,9 +2,10 @@ import { useState, Fragment, useMemo } from "react";
 import { Play, Terminal, X, Check, Copy, PanelRightOpen, Loader2, FlaskConical } from "lucide-react";
 import type { ArtifactItem } from "../types";
 import { runInSandbox } from "../services/sandbox";
-import { isTestCode, runTestsInSandbox, transpileRunnableCode, type TestRunReport } from "../services/testRunner";
+import { formatTestReport, isTestCode, runTestsInSandbox, transpileRunnableCode, type TestRunReport } from "../services/testRunner";
 import { GitHubActionCard } from "./GitHubActionCard";
-import { GitHubBatchBar } from "./GitHubBatchBar";
+import { TaskReviewCard } from "./TaskReviewCard";
+import { isGitHubWritePayload } from "../utils/githubActions";
 import { extractBatchGitHubWrites, tryParseGitHubAction } from "../utils/githubActions";
 import { tokenizeCode } from "../utils/syntaxHighlight";
 
@@ -68,6 +69,14 @@ function CodeBlock({ lang, code, messageId, onOpenArtifact, onOpenGithubModal }:
   const [output, setOutput] = useState<string | null>(null);
 
   const githubAction = tryParseGitHubAction(lang, code);
+  if (githubAction && isGitHubWritePayload(githubAction)) {
+    // Zapisy plików zbiera jedna karta zadania na końcu wiadomości — tu zostaje tylko dyskretny znacznik.
+    return (
+      <div className="k-task-chip">
+        <span>{githubAction.path}</span>
+      </div>
+    );
+  }
   if (githubAction) {
     return (
       <GitHubActionCard
@@ -95,16 +104,7 @@ function CodeBlock({ lang, code, messageId, onOpenArtifact, onOpenGithubModal }:
     }
   };
 
-  const formatReportText = (report: TestRunReport) => {
-    const header =
-      report.status === "error"
-        ? `Błąd: ${report.errorMessage}`
-        : `Wynik: ${report.passed}/${report.total} zaliczonych (${report.durationMs} ms)`;
-    const lines = report.cases.map(
-      (c) => `${c.status === "pass" ? "✓" : "✕"} [${c.suite}] ${c.name}${c.error ? `\n  ${c.error}` : ""}`
-    );
-    return [header, ...lines, ...(report.logs.length ? ["--- Konsola ---", ...report.logs] : [])].join("\n");
-  };
+  const formatReportText = formatTestReport;
 
   const handleRunTests = () => {
     if (onOpenArtifact) {
@@ -506,8 +506,8 @@ export function MarkdownContent({
         return <Fragment key={index}>{renderMarkdownTextBlock(block, `blk-${index}`)}</Fragment>;
       })}
 
-      {batchWrites.length >= 2 && (
-        <GitHubBatchBar
+      {batchWrites.length >= 1 && (
+        <TaskReviewCard
           items={batchWrites}
           messageId={messageId}
           onOpenConnectModal={onOpenGithubModal}

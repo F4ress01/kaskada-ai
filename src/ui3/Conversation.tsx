@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, Check, Copy, Pencil, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowDown, Check, ChevronLeft, ChevronRight, Copy, Pencil, RefreshCw, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { getProviderTone, ProviderLogo } from "../components/ProviderLogo";
 import type { AppController } from "../hooks/useAppController";
@@ -9,6 +9,8 @@ import { formatDuration, formatMessageCostLabel } from "../utils/cost";
 import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
 import { useDismiss } from "./useDismiss";
 import { useRef } from "react";
+import { cycleVariant, loadOthers, type Variant } from "../utils/versions";
+import { canSpeak, speak, stopSpeaking } from "../utils/speech";
 
 function Elapsed({ since, now, label }: { since?: number; now: number; label: string }) {
   const text = since ? formatDuration(Math.max(100, now - since)) : "";
@@ -28,8 +30,19 @@ export function Conversation({ app }: { app: AppController }) {
     messages, models, readyModels, modelIssues, currentModel, isBusy, nowTick, compareMode, chatScrollRef, chatEndRef,
     copiedMsgId, retryMenuMsgId, setRetryMenuMsgId, editingMsgId, setEditingMsgId, editingDraft, setEditingDraft,
     setActiveArtifact, setGithubModalOpen, handleCopyMessage, handleRetryWithModel, handleSaveEditedPrompt,
-    handleSelectCompareWinner, handleDeleteMessage, activeThreadId,
+    handleSelectCompareWinner, handleDeleteMessage, activeThreadId, updateThreadMessages, syncThreadAfterTurn,
   } = app;
+  const [variantTick, setVariantTick] = useState(0);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const switchVariant = (msg: ChatMessage, dir: 1 | -1) => {
+    if (!activeThreadId) return;
+    const current: Variant = { content: msg.content, meta: msg.meta };
+    const next = cycleVariant(msg.id, current, dir);
+    if (!next) return;
+    updateThreadMessages(activeThreadId, (prev) => prev.map((m) => (m.id === msg.id ? { ...m, content: next.content, meta: next.meta } : m)));
+    syncThreadAfterTurn(activeThreadId);
+    setVariantTick((n) => n + 1);
+  };
 
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -227,6 +240,17 @@ export function Conversation({ app }: { app: AppController }) {
                 {msg.meta && !msg.streaming && (
                   <footer className="k-foot">
                     {renderMeta(msg)}
+                    {(() => {
+                      void variantTick;
+                      const others = loadOthers(msg.id);
+                      return others.length > 0 && !isBusy ? (
+                        <span className="k-variants" aria-label="Wersje odpowiedzi">
+                          <button type="button" className="k-act" aria-label="Poprzednia wersja" onClick={() => switchVariant(msg, -1)}><ChevronLeft size={14} /></button>
+                          <span className="k-faint">{others.length + 1} wersje</span>
+                          <button type="button" className="k-act" aria-label="Następna wersja" onClick={() => switchVariant(msg, 1)}><ChevronRight size={14} /></button>
+                        </span>
+                      ) : null;
+                    })()}
                     <span className="k-acts">
                       {!isBusy && readyModels.length > 0 && (
                         <span className="k-retry" ref={retryMenuMsgId === msg.id ? retryRef : undefined}>
@@ -247,6 +271,21 @@ export function Conversation({ app }: { app: AppController }) {
                             </div>
                           )}
                         </span>
+                      )}
+                      {canSpeak() && (
+                        <button
+                          type="button"
+                          className="k-act"
+                          aria-label={speakingId === msg.id ? "Zatrzymaj czytanie" : "Przeczytaj na głos"}
+                          title={speakingId === msg.id ? "Zatrzymaj czytanie" : "Przeczytaj na głos"}
+                          onClick={() => {
+                            if (speakingId === msg.id) { stopSpeaking(); setSpeakingId(null); return; }
+                            setSpeakingId(msg.id);
+                            speak(msg.content, () => setSpeakingId((c) => (c === msg.id ? null : c)));
+                          }}
+                        >
+                          {speakingId === msg.id ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                        </button>
                       )}
                       <button type="button" className="k-act" aria-label="Kopiuj" title="Kopiuj" onClick={() => void handleCopyMessage(msg.id, msg.content)}>
                         {copiedMsgId === msg.id ? <Check size={14} /> : <Copy size={14} />}

@@ -276,7 +276,7 @@ export function useThreadManager({
     if (canCloudSync && user) {
       void saveCloudGroup(user.uid, group, true);
     }
-    showToast(`Utworzono grupę „${group.name}”`, "success");
+    showToast(`Utworzono projekt „${group.name}”`, "success");
   };
 
   const handleDeleteGroup = (groupId: string) => {
@@ -291,7 +291,7 @@ export function useThreadManager({
     if (canCloudSync && user) {
       void deleteCloudGroup(user.uid, groupId, affectedThreadIds);
     }
-    showToast("Usunięto grupę rozmów", "info");
+    showToast("Usunięto projekt (rozmowy zostały)", "info");
   };
 
   const handleExportMarkdown = async () => {

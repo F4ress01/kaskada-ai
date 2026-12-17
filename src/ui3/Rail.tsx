@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Folder, Github, MoreHorizontal, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Folder, Github, MoreHorizontal, Settings2, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
 import { groupThreadsByDate, matchSnippet } from "../utils/chat";
 import { Mark } from "./Bits";
+import { ProjectSheet } from "./ProjectSheet";
 import { useDismiss } from "./useDismiss";
 
 export function Rail({ app }: { app: AppController }) {
@@ -18,6 +19,7 @@ export function Rail({ app }: { app: AppController }) {
   const closeIfNarrow = () => { if (typeof window !== "undefined" && window.innerWidth <= 760) setSidebarOpen(false); };
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [projectSheet, setProjectSheet] = useState(false);
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(menuRef, menuId !== null, () => setMenuId(null));
@@ -41,7 +43,7 @@ export function Rail({ app }: { app: AppController }) {
   const hasGroups = groups.length > 0;
 
   const createGroup = () => {
-    const name = window.prompt("Nazwa nowej grupy");
+    const name = window.prompt("Nazwa nowego projektu");
     if (name?.trim()) {
       setNewGroupName(name.trim());
       setPendingGroup(name.trim());
@@ -86,27 +88,32 @@ export function Rail({ app }: { app: AppController }) {
       {hasGroups && (
         <div className="k-groups">
           <Folder size={13} />
-          <select value={selectedGroupFilter} onChange={(e) => setSelectedGroupFilter(e.target.value)} aria-label="Grupa">
+          <select value={selectedGroupFilter} onChange={(e) => setSelectedGroupFilter(e.target.value)} aria-label="Projekt">
             <option value="__all__">Wszystkie rozmowy</option>
-            <option value="__ungrouped__">Bez grupy</option>
+            <option value="__ungrouped__">Bez projektu</option>
             {groups.map((g) => (
               <option key={g.id} value={g.id}>{g.name}</option>
             ))}
           </select>
           {selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__" && (
-            <button
-              type="button"
-              className="k-icon"
-              aria-label="Usuń grupę"
-              title="Usuń grupę (rozmowy zostaną)"
-              onClick={() => {
-                if (window.confirm("Usunąć tę grupę? Rozmowy w niej zostaną zachowane.")) handleDeleteGroup(selectedGroupFilter);
-              }}
-            >
-              <Trash2 size={13} />
+            <button type="button" className="k-icon" aria-label="Ustawienia projektu" title="Instrukcja i repozytorium projektu" onClick={() => setProjectSheet(true)}>
+              <Settings2 size={14} />
             </button>
           )}
         </div>
+      )}
+
+      {!hasGroups && (
+        <button type="button" className="k-link k-cloud" onClick={createGroup}>+ Nowy projekt</button>
+      )}
+
+      {projectSheet && groups.find((g) => g.id === selectedGroupFilter) && (
+        <ProjectSheet
+          groupId={selectedGroupFilter}
+          name={groups.find((g) => g.id === selectedGroupFilter)!.name}
+          onClose={() => setProjectSheet(false)}
+          onDelete={() => handleDeleteGroup(selectedGroupFilter)}
+        />
       )}
 
       <nav className="k-threads">
@@ -148,9 +155,9 @@ export function Rail({ app }: { app: AppController }) {
                             <button type="button" className="k-menu-item" onClick={() => { setMenuId(null); startRenameThread(t, "sidebar"); }}>
                               <Pencil size={14} /> Zmień nazwę
                             </button>
-                            <div className="k-menu-label">Grupa</div>
+                            <div className="k-menu-label">Projekt</div>
                             <button type="button" className={`k-menu-item ${!t.groupId ? "is-on" : ""}`} onClick={() => { setMenuId(null); handleChangeThreadGroup(t.id, ""); }}>
-                              Bez grupy
+                              Bez projektu
                             </button>
                             {groups.map((g) => (
                               <button key={g.id} type="button" className={`k-menu-item ${t.groupId === g.id ? "is-on" : ""}`} onClick={() => { setMenuId(null); handleChangeThreadGroup(t.id, g.id); }}>
@@ -158,7 +165,7 @@ export function Rail({ app }: { app: AppController }) {
                               </button>
                             ))}
                             <button type="button" className="k-menu-item" onClick={() => { setMenuId(null); createGroup(); }}>
-                              <Plus size={14} /> Nowa grupa…
+                              <Plus size={14} /> Nowy projekt…
                             </button>
                             <div className="k-menu-sep" />
                             {confirmId === t.id ? (

@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const store = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  value: {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  },
+});
+
+import { buildPrText, countChanges, dedupeWrites } from "../src/components/TaskReviewCard";
+import { composeSystemPrompt } from "../src/utils/context";
+import { buildShareHtml, markdownToHtml } from "../src/utils/exportHtml";
+import { addMemory, loadMemory, memoryPrompt, removeMemory } from "../src/utils/memory";
+import { getProject, saveProject } from "../src/utils/projects";
+import { appendUsageLog, loadUsageLog, summarizeLog } from "../src/utils/usage";
+import { cycleVariant, loadOthers, pushVariant } from "../src/utils/versions";
+import { formatSources } from "../src/utils/webSearch";
+import { plainTextForSpeech } from "../src/utils/speech";
+
+const w = (path: string, content: string, message?: string) => ({
+  id: path,
+  rawJson: path + content,
+  payload: { action: "edit_file" as const, repo: "o/r", path, content, message },
+});
+
+test("karta zadania: liczy zmiany, łączy duplikaty plików (ostatnia wersja wygrywa) i buduje opis PR", () => {
+  assert.deepEqual(countChanges("a\nb", "a\nB\nc"), { added: 2, removed: 1 });
+  const items = dedupeWrites([w("a.js", "1", "pierwsza"), w("b.js", "2", "druga"), w("a.js", "3", "trzecia")]);
+  assert.equal(items.length, 2);
+  assert.equal(items.find((i) => i.payload.path === "a.js")?.payload.content, "3");
+  const pr = buildPrText(items);
+  assert.equal(pr.title, "trzecia"); // dedupe zachowuje kolejność wstawienia pierwszego klucza, ale wartość z ostatniej wersji
+  assert.match(pr.body, /`a\.js`/);
+  assert.match(pr.body, /`b\.js`/);
+});
+
+test("warianty odpowiedzi: przełączanie w obie strony nie gubi żadnej wersji", () => {
+  pushVariant("m1", { content: "stara" });
+  pushVariant("m1", { content: "starsza" });
+  pushVariant("m1", { content: "stara" }); // duplikat pomijany
+  assert.equal(loadOthers("m1").length, 2);
+  const next = cycleVariant("m1", { content: "aktualna" }, 1);
+  assert.equal(next?.content, "stara");
+  const back = cycleVariant("m1", { content: "stara" }, -1);
+  assert.equal(back?.content, "aktualna");
+  assert.deepEqual(loadOthers("m1").map((v) => v.content).sort(), ["starsza", "stara"].sort());
+  assert.equal(cycleVariant("brak", { content: "x" }, 1), null);
+});
+
+test("pamięć i projekty trafiają do instrukcji systemowej", () => {
+  addMemory("Piszę w TypeScript");
+  addMemory("piszę w typescript"); // bez duplikatów
+  assert.equal(loadMemory().length, 1);
+  saveProject("g1", { instructions: "Odpowiadaj krótko", repo: "o/r" });
+  assert.equal(getProject("g1").repo, "o/r");
+  const prompt = composeSystemPrompt("Bazowa", "g1");
+  assert.match(prompt, /Bazowa/);
+  assert.match(prompt, /\[INSTRUKCJA PROJEKTU\]\nOdpowiadaj krótko/);
+  assert.match(prompt, /- Piszę w TypeScript/);
+  assert.equal(composeSystemPrompt("Bazowa", "brak").includes("INSTRUKCJA PROJEKTU"), false);
+  removeMemory(loadMemory()[0].id);
+  assert.equal(memoryPrompt(), "");
+  saveProject("g1", { instructions: "", repo: "" });
+  assert.deepEqual(getProject("g1"), { instructions: "", repo: "" });
+});
+
+test("koszty: zestawienie według modeli od wskazanego momentu", () => {
+  const now = Date.now();
+  appendUsageLog({ at: now - 10 * 86_400_000, model: "Stary", usd: 5, tokens: 100 });
+  appendUsageLog({ at: now, model: "A", usd: 0.5, tokens: 1000 });
+  appendUsageLog({ at: now, model: "A", usd: 0.25, tokens: 500 });
+  appendUsageLog({ at: now, model: "B", usd: null, tokens: 10 });
+  const s = summarizeLog(loadUsageLog(), now - 1000);
+  assert.equal(s.responses, 3);
+  assert.equal(s.rows[0].model, "A");
+  assert.equal(s.rows[0].usd, 0.75);
+  assert.equal(s.rows.find((r) => r.model === "B")?.unpriced, 1);
+  assert.ok(!s.rows.some((r) => r.model === "Stary"));
+});
+
+test("eksport HTML: ucieka znaczniki i nie wpuszcza niebezpiecznych linków", () => {
+  const html = markdownToHtml("# Tytuł\n\n<script>alert(1)</script> **tak** [x](javascript:alert(1)) [ok](https://a.pl)\n\n```js\nif (a < b) {}\n```");
+  assert.ok(!html.includes("<script>"));
+  assert.ok(!html.includes('href="javascript'));
+  assert.match(html, /href="https:\/\/a\.pl"/);
+  assert.match(html, /if \(a &lt; b\)/);
+  const page = buildShareHtml("Moja <rozmowa>", [
+    { id: "1", kind: "user", content: "Cześć" },
+    { id: "2", kind: "assistant", content: "Hej", meta: { modelName: "GPT", provider: "openai", tokens: 1, inputTokens: 1, outputTokens: 0, ms: 1 } },
+  ]);
+  assert.match(page, /<title>Moja &lt;rozmowa&gt;<\/title>/);
+  assert.match(page, /GPT/);
+});
+
+test("źródła wyszukiwania: tylko http(s), bez duplikatów, maksymalnie 8", () => {
+  const text = formatSources([
+    { title: "A", url: "https://a.pl" },
+    { title: "A2", url: "https://a.pl" },
+    { title: "zły", url: "javascript:alert(1)" },
+    ...Array.from({ length: 12 }, (_, i) => ({ title: `T${i}`, url: `https://x.pl/${i}` })),
+  ]);
+  assert.equal((text.match(/^- \[/gm) ?? []).length, 8);
+  assert.ok(!text.includes("javascript"));
+  assert.equal(formatSources([]), "");
+});
+
+test("czytanie na głos pomija kod i znaczniki Markdown", () => {
+  const t = plainTextForSpeech("## Tytuł\n\nTo jest **ważne** `x`.\n\n```js\nconsole.log(1)\n```\n\n- punkt");
+  assert.ok(!t.includes("console.log"));
+  assert.ok(!t.includes("**"));
+  assert.match(t, /ważne/);
+});

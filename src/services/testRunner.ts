@@ -19,6 +19,18 @@ export interface TestRunReport {
   errorMessage?: string;
 }
 
+/** Tekstowy zapis wyniku testów — do wklejenia w rozmowie z modelem. */
+export function formatTestReport(report: TestRunReport): string {
+  const header =
+    report.status === "error"
+      ? `Błąd: ${report.errorMessage}`
+      : `Wynik: ${report.passed}/${report.total} zaliczonych (${report.durationMs} ms)`;
+  const lines = report.cases.map(
+    (c) => `${c.status === "pass" ? "✓" : "✕"} [${c.suite}] ${c.name}${c.error ? `\n  ${c.error}` : ""}`
+  );
+  return [header, ...lines, ...(report.logs.length ? ["--- Konsola ---", ...report.logs] : [])].join("\n");
+}
+
 export function isTestCode(lang: string, code: string): boolean {
   const l = lang.trim().toLowerCase();
   const isJsOrTs = ["js", "javascript", "ts", "typescript", "jsx", "tsx"].includes(l);

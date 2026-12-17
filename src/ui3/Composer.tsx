@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ArrowUp, FileText, Github, Paperclip, Plus, Scale, SlidersHorizontal, Square, X, Zap } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { ArrowUp, Brain, Globe, FileText, Github, Mic, Paperclip, Plus, Scale, SlidersHorizontal, Square, Wallet, X, Zap } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
 import { getFileContent, getStoredGitHubToken } from "../services/githubService";
 import { formatBytes } from "../utils/attachments";
@@ -8,6 +8,10 @@ import { saveActiveGithubRepo, saveSystemPrompt } from "../utils/storage";
 import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
 import { ModelPicker } from "./ModelPicker";
 import { useDismiss } from "./useDismiss";
+import { openModelPicker, openSheet } from "./bus";
+import { addMemory } from "../utils/memory";
+import { isWebSearchOn, providerSupportsWebSearch, setWebSearchOn } from "../utils/webSearch";
+import { canDictate, startDictation, type Dictation } from "../utils/speech";
 
 const ACCEPT =
   "image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.ts,.tsx,.js,.jsx,.py,.json,.csv,.html,.css,.sql,.yml,.yaml,.xml,.log";
@@ -23,7 +27,65 @@ export function Composer({ app }: { app: AppController }) {
     selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen,
     setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile,
     addRepoFileAttachment, setGithubModalOpen, handleFilesAdded, handlePaste, handleDrop, sendText, handleKeyDown,
+    handleNewChat, handleExportMarkdown, showToast,
   } = app;
+
+  // ---- Polecenia „/” ----
+  interface SlashCommand { name: string; hint: string; run: (arg: string) => void }
+  const commands: SlashCommand[] = [
+    { name: "nowa", hint: "Nowa rozmowa", run: () => handleNewChat() },
+    { name: "model", hint: "Wybierz model", run: () => openModelPicker() },
+    { name: "instrukcja", hint: "Instrukcja dla modelu", run: () => setSystemPromptOpen(true) },
+    { name: "porównaj", hint: "Tryb porównania modeli", run: () => setCompareMode(!compareMode) },
+    { name: "pamiętaj", hint: "Zapisz fakt w pamięci", run: (arg) => { if (arg.trim()) { addMemory(arg); showToast("Zapisano w pamięci", "success"); } else openSheet("memory"); } },
+    { name: "pamięć", hint: "Pokaż pamięć", run: () => openSheet("memory") },
+    { name: "koszty", hint: "Koszty i zużycie", run: () => openSheet("usage") },
+    { name: "eksport", hint: "Eksportuj rozmowę (.md)", run: () => void handleExportMarkdown() },
+  ];
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashHidden, setSlashHidden] = useState(false);
+  const slashMatch = /^\/([\p{L}]*)$/u.exec(prompt);
+  const slashItems = slashMatch && !slashHidden ? commands.filter((c) => c.name.startsWith(slashMatch[1].toLowerCase())) : [];
+  useEffect(() => { setSlashIndex(0); setSlashHidden(false); }, [prompt.startsWith("/") ? prompt : ""]);
+
+  const runCommandText = (text: string): boolean => {
+    const m = /^\/([\p{L}]+)(?:\s+([\s\S]*))?$/u.exec(text.trim());
+    if (!m) return false;
+    const cmd = commands.find((c) => c.name === m[1].toLowerCase());
+    if (!cmd) return false;
+    cmd.run(m[2] ?? "");
+    setPrompt("");
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+    return true;
+  };
+
+  const [webSearch, setWebSearch] = useState(isWebSearchOn);
+  const webSupported = providerSupportsWebSearch(currentModel?.provider);
+
+  // ---- Dyktowanie ----
+  const [dictating, setDictating] = useState(false);
+  const dictRef = useRef<Dictation | null>(null);
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
+  useEffect(() => () => dictRef.current?.stop(), []);
+  const toggleDictation = () => {
+    if (dictRef.current) { dictRef.current.stop(); return; }
+    const d = startDictation(
+      (finalText) => {
+        if (!finalText) return;
+        const cur = promptRef.current;
+        setPrompt(`${cur}${cur && !/\s$/.test(cur) ? " " : ""}${finalText.trim()}`);
+      },
+      (err) => {
+        dictRef.current = null;
+        setDictating(false);
+        if (err) setAttachmentNotice(err === "not-allowed" ? "Przeglądarka nie ma dostępu do mikrofonu." : `Dyktowanie przerwane (${err}).`);
+      }
+    );
+    if (!d) { setAttachmentNotice("Ta przeglądarka nie obsługuje dyktowania."); return; }
+    dictRef.current = d;
+    setDictating(true);
+  };
 
   const [plusOpen, setPlusOpen] = useState(false);
   const plusRef = useRef<HTMLDivElement | null>(null);
@@ -149,7 +211,7 @@ export function Composer({ app }: { app: AppController }) {
 
       <form
         className={`k-box ${isDraggingOver ? "is-drag" : ""}`}
-        onSubmit={(e) => { e.preventDefault(); void sendText(prompt); }}
+        onSubmit={(e) => { e.preventDefault(); if (runCommandText(prompt)) return; void sendText(prompt); }}
         onDragOver={(e) => {
           e.preventDefault();
           setIsDraggingOver(true);
@@ -244,13 +306,50 @@ export function Composer({ app }: { app: AppController }) {
           </div>
         )}
 
+        {slashItems.length > 0 && (
+          <div className="k-slash" role="listbox" aria-label="Polecenia">
+            {slashItems.map((c, i) => (
+              <button
+                key={c.name}
+                type="button"
+                role="option"
+                aria-selected={i === slashIndex}
+                className={`k-slash-item ${i === slashIndex ? "is-active" : ""}`}
+                onMouseDown={(e) => { e.preventDefault(); c.run(""); setPrompt(""); }}
+              >
+                <code>/{c.name}</code>
+                <small>{c.hint}</small>
+              </button>
+            ))}
+          </div>
+        )}
+
         <textarea
           ref={textareaRef}
           className="k-input"
           rows={1}
           value={prompt}
           placeholder={placeholder}
-          onKeyDown={handleKeyDown}
+          onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+            if (slashItems.length > 0) {
+              if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashItems.length); return; }
+              if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length); return; }
+              if (e.key === "Escape") { e.preventDefault(); setSlashHidden(true); return; }
+              if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                const c = slashItems[slashIndex];
+                if (c.name === "pamiętaj" && e.key === "Tab") { setPrompt("/pamiętaj "); return; }
+                c.run("");
+                setPrompt("");
+                return;
+              }
+            }
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && prompt.startsWith("/") && runCommandText(prompt)) {
+              e.preventDefault();
+              return;
+            }
+            handleKeyDown(e);
+          }}
           onPaste={handlePaste}
           onChange={(e) => {
             setPrompt(e.target.value);
@@ -263,7 +362,7 @@ export function Composer({ app }: { app: AppController }) {
           <div className="k-plus" ref={plusRef}>
             <button
               type="button"
-              className={`k-icon-btn ${systemPrompt.trim() || compareMode ? "is-on" : ""}`}
+              className={`k-icon-btn ${systemPrompt.trim() || compareMode || webSearch ? "is-on" : ""}`}
               aria-label="Więcej opcji"
               aria-expanded={plusOpen}
               onClick={() => setPlusOpen((v) => !v)}
@@ -327,12 +426,39 @@ export function Composer({ app }: { app: AppController }) {
                 >
                   <Scale size={15} /> {compareMode ? "Wyłącz porównywanie" : "Porównaj modele"}
                 </button>
+                <button
+                  type="button"
+                  className={`k-menu-item ${webSearch ? "is-on" : ""}`}
+                  title="Działa z modelami Claude i przez OpenRouter"
+                  onClick={() => {
+                    const next = !webSearch;
+                    setWebSearch(next);
+                    setWebSearchOn(next);
+                    setPlusOpen(false);
+                    if (next && !webSupported) setAttachmentNotice("Wyszukiwanie w sieci działa z modelami Claude i przez OpenRouter. Z tym modelem odpowiedź powstanie bez wyszukiwania.");
+                  }}
+                >
+                  <Globe size={15} /> {webSearch ? "Szukanie w sieci: włączone" : "Szukaj w sieci"}
+                  {webSearch && <span className="k-dot" />}
+                </button>
+                <div className="k-menu-sep" />
+                <button type="button" className="k-menu-item" onClick={() => { setPlusOpen(false); openSheet("memory"); }}>
+                  <Brain size={15} /> Pamięć
+                </button>
+                <button type="button" className="k-menu-item" onClick={() => { setPlusOpen(false); openSheet("usage"); }}>
+                  <Wallet size={15} /> Koszty i zużycie
+                </button>
               </div>
             )}
           </div>
 
           <div className="k-spacer" />
           {contextTokens > 8000 && <span className="k-ctx">{formatContextTokensLabel(contextTokens)}</span>}
+          {canDictate() && (
+            <button type="button" className={`k-icon-btn k-mic ${dictating ? "is-on" : ""}`} aria-label={dictating ? "Zakończ dyktowanie" : "Dyktuj"} title={dictating ? "Zakończ dyktowanie" : "Dyktuj"} aria-pressed={dictating} onClick={toggleDictation}>
+              <Mic size={17} />
+            </button>
+          )}
           {!compareMode && <ModelPicker app={app} />}
           {isBusy ? (
             <button type="button" className="k-send is-stop" aria-label="Zatrzymaj" onClick={() => abortRef.current?.abort()}>

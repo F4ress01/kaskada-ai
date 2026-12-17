@@ -1,3 +1,4 @@
+import { touchExtras } from "./extras";
 import type { MessageMeta } from "../types";
 
 /**
@@ -29,6 +30,7 @@ function write(store: Store): void {
     const ids = Object.keys(store);
     if (ids.length > MAX_MESSAGES) ids.slice(0, ids.length - MAX_MESSAGES).forEach((id) => delete store[id]);
     localStorage.setItem(KEY, JSON.stringify(store));
+    touchExtras();
   } catch {
     // brak miejsca — warianty są dodatkiem, nie blokujemy pracy
   }

@@ -138,15 +138,17 @@ test("extractCodeBlocks wyciąga bloki kodu z językiem", () => {
   assert.equal(b[1].code, "test('a',()=>{})");
 });
 
-import { decideExtrasSync, collectExtras } from "../src/utils/extras";
-test("decideExtrasSync wybiera kierunek synchronizacji", () => {
-  assert.equal(decideExtrasSync(0, null), "none");
-  assert.equal(decideExtrasSync(5, null), "push");
-  assert.equal(decideExtrasSync(5, 9), "pull");
-  assert.equal(decideExtrasSync(9, 5), "push");
-  assert.equal(decideExtrasSync(5, 5), "none");
+import { emptyExtras, mergeExtras } from "../src/utils/extras";
+test("mergeExtras scala pamięć po id i respektuje usunięcia", () => {
+  const a = { ...emptyExtras(), memory: [{ id: "1", text: "a", at: 10 }, { id: "2", text: "b", at: 10 }] };
+  const b = { ...emptyExtras(), memory: [{ id: "3", text: "c", at: 20 }], tomb: { "m:2": 15 } };
+  const m = mergeExtras(a, b, 100);
+  assert.deepEqual(m.memory.map((x) => x.id), ["1", "3"]);
 });
-test("collectExtras zwraca JSON z trzema sekcjami", () => {
-  const p = JSON.parse(collectExtras());
-  assert.deepEqual(Object.keys(p).sort(), ["memory", "projects", "usageLog"]);
+test("mergeExtras: nowszy projekt wygrywa, wariant bez duplikatów", () => {
+  const a = { ...emptyExtras(), projects: { g: { instructions: "stare", repo: "", at: 1 } }, variants: { m: [{ content: "x" }] } };
+  const b = { ...emptyExtras(), projects: { g: { instructions: "nowe", repo: "", at: 2 } }, variants: { m: [{ content: "x" }, { content: "y" }] } };
+  const m = mergeExtras(a, b, 100);
+  assert.equal(m.projects.g.instructions, "nowe");
+  assert.equal(m.variants.m.length, 2);
 });

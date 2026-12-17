@@ -22,6 +22,7 @@ import { makeId } from "../utils/chat";
 import { isPreviewableLang } from "./MarkdownContent";
 import { formatTestReport, isTestCode, runTestsInSandbox, type TestRunReport } from "../services/testRunner";
 
+import { touchExtras } from "../utils/extras";
 const ARTIFACT_WIDTH_KEY = "kaskada_artifact_width_v1";
 const VERSIONS_KEY = "kaskada_artifact_versions_v1";
 const MAX_VERSIONS = 12;
@@ -53,6 +54,7 @@ function saveVersions(id: string, versions: ArtifactVersion[]): void {
     const ids = Object.keys(all);
     if (ids.length > 60) delete all[ids[0]];
     localStorage.setItem(VERSIONS_KEY, JSON.stringify(all));
+    touchExtras();
   } catch {
     // ignore — historia wersji jest dodatkiem
   }

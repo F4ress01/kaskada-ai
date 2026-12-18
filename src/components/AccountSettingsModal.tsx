@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { addImportedThread, clearLocalData, parseThreadExport } from "../utils/dataTools";
+import { loadThreads, saveThreads } from "../utils/storage";
+import { makeId } from "../utils/chat";
 import { createBackup, downloadBackup, parseBackup, restoreBackup } from "../utils/backup";
 import type { User } from "firebase/auth";
 import {
@@ -256,7 +259,14 @@ export function AccountSettingsModal({
     e.target.value = "";
     if (!file) return;
     try {
-      const backup = parseBackup(await file.text());
+      const text = await file.text();
+      const single = parseThreadExport(text);
+      if (single) {
+        saveThreads(addImportedThread(loadThreads(), single, makeId));
+        window.location.reload();
+        return;
+      }
+      const backup = parseBackup(text);
       const n = Object.keys(backup.data).length;
       if (!window.confirm(`Wczytać ${n} pozycji z kopii (${backup.exportedAt.slice(0, 10)})? Zastąpi to bieżące rozmowy i ustawienia, a strona się przeładuje.`)) return;
       restoreBackup(localStorage, backup);
@@ -1009,10 +1019,22 @@ export function AccountSettingsModal({
                   <button type="button" className="btn btn-sm" onClick={handleExportBackup}>
                     <span>Eksportuj</span>
                   </button>
-                  <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+                  <label className="btn btn-sm" style={{ cursor: "pointer" }} title="Pełna kopia albo pojedyncza rozmowa wyeksportowana jako JSON">
                     <span>Importuj</span>
                     <input type="file" accept="application/json,.json" hidden onChange={handleImportBackup} />
                   </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ color: "var(--danger)" }}
+                    onClick={() => {
+                      if (!window.confirm("Usunąć rozmowy, projekty, pamięć i ustawienia z tego urządzenia? Klucze API i token GitHub zostaną zachowane. Tego nie można cofnąć (zrób wcześniej kopię).")) return;
+                      clearLocalData(localStorage, false);
+                      window.location.reload();
+                    }}
+                  >
+                    <span>Wyczyść</span>
+                  </button>
                 </div>
               </div>
             </div>

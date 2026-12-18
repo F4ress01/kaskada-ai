@@ -169,6 +169,49 @@ test("orderWithBranches ustawia gałęzie pod rodzicem i nie gubi rozmów przy c
   assert.equal(cyc.length, 2);
 });
 
+import { contextWindowFor, planCompaction, withSummary } from "../src/utils/contextWindow";
+test("planCompaction streszcza starsze wiadomości dopiero blisko limitu i kończy się na wiadomości użytkownika", () => {
+  const msg = (role: "user" | "assistant", n: number) => ({ role, content: "x".repeat(n) });
+  const small = [msg("user", 100), msg("assistant", 100)];
+  assert.equal(planCompaction(small, 10_000), null);
+  const big = Array.from({ length: 20 }, (_, i) => msg(i % 2 ? "assistant" : "user", 2000));
+  const plan = planCompaction(big, 10_000);
+  assert.ok(plan);
+  assert.equal(plan!.recent[0].role, "user");
+  assert.equal(plan!.older.length + plan!.recent.length, 20);
+  const merged = withSummary("s", plan!.recent);
+  assert.equal(merged[0].role, "user");
+  assert.equal(merged[1].role, "assistant");
+});
+test("contextWindowFor rozpoznaje rodziny modeli", () => {
+  assert.equal(contextWindowFor({ id: "x", name: "Gemini 3", family: "Gemini" }), 1_000_000);
+  assert.equal(contextWindowFor({ id: "x", name: "Claude Opus", family: "Claude" }), 200_000);
+});
+
+import { expandTemplate, validateTemplateName } from "../src/utils/templates";
+test("szablony: podstawianie argumentu i walidacja nazw", () => {
+  assert.equal(expandTemplate("Przetłumacz: {{tekst}}", "cześć"), "Przetłumacz: cześć");
+  assert.equal(expandTemplate("Zrób review", "kod"), "Zrób review\n\nkod");
+  assert.equal(expandTemplate("Zrób review", ""), "Zrób review");
+  assert.ok(validateTemplateName("pr"));
+  assert.ok(validateTemplateName("a b"));
+  assert.equal(validateTemplateName("tłumacz"), null);
+});
+
+import { addImportedThread, clearLocalData, parseThreadExport } from "../src/utils/dataTools";
+test("import pojedynczej rozmowy: rozpoznanie, kolizja id i czyszczenie danych", () => {
+  const json = JSON.stringify({ id: "t1", title: "A", messages: [{ id: "m1", kind: "user", content: "hej" }] });
+  const t = parseThreadExport(json)!;
+  assert.equal(t.title, "A");
+  assert.equal(parseThreadExport('{"format":"kaskada-backup"}'), null);
+  assert.equal(parseThreadExport("nie json"), null);
+  const list = addImportedThread([{ ...t }], t, () => "nowe");
+  assert.deepEqual(list.map((x) => x.id), ["nowe", "t1"]);
+  const store: Record<string, unknown> = { kaskada_memory_v1: "x", cascade_ts_api_keys_v2: "k", inne: "y", removeItem(key: string) { delete store[key]; } };
+  assert.equal(clearLocalData(store as unknown as Storage, false), 1);
+  assert.deepEqual(Object.keys(store).filter((x) => x !== "removeItem").sort(), ["cascade_ts_api_keys_v2", "inne"]);
+});
+
 import { applyPick } from "../src/utils/compareStats";
 test("applyPick: shown liczone raz, zmiana decyzji przenosi wygraną", () => {
   const store: Record<string, { shown: number; wins: number }> = {};

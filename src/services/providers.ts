@@ -1,3 +1,4 @@
+import { contextWindowFor, planCompaction, type CompactPlan, SUMMARY_SYSTEM_PROMPT, transcriptForSummary, withSummary } from "../utils/contextWindow";
 import type { ApiHistoryItem, ApiKeys, ModelConfig } from "../types";
 import { getConfiguredApiBaseUrl, buildApiUrl, shouldProbeBackend } from "./apiBase";
 import { buildSearchContext, formatSources, isWebSearchOn, providerSupportsWebSearch, searchFree, type WebSource } from "../utils/webSearch";
@@ -163,6 +164,8 @@ export interface StreamParams {
   keys: ApiKeys;
   signal?: AbortSignal;
   onChunk: (partialReply: string) => void;
+  /** Wewnętrzne: pomija automatyczne streszczanie (używane przy samym streszczaniu). */
+  noCompact?: boolean;
 }
 
 export interface StreamResult {
@@ -248,7 +251,37 @@ async function streamViaProxy(
   return out;
 }
 
-export async function streamFromModel(params: StreamParams): Promise<StreamResult> {
+const summaryCache = new Map<string, string>();
+
+/** Gdy historia zbliża się do okna kontekstu modelu, starszą część zastępujemy streszczeniem wykonanym tym samym modelem. */
+async function compactHistory(params: StreamParams, plan: CompactPlan): Promise<StreamParams> {
+  const transcript = transcriptForSummary(plan.older);
+  const cacheKey = `${params.model.id}|${transcript.length}|${transcript.slice(0, 200)}|${transcript.slice(-200)}`;
+  let summary = summaryCache.get(cacheKey);
+  if (!summary) {
+    try {
+      const res = await streamFromModel({
+        ...params,
+        history: [{ role: "user", content: `Streść tę rozmowę:\n\n${transcript}` }],
+        systemPrompt: SUMMARY_SYSTEM_PROMPT,
+        onChunk: () => {},
+        noCompact: true,
+      });
+      summary = res.reply.trim();
+    } catch {
+      return params;
+    }
+    if (!summary || summary.startsWith("(Brak")) return params;
+    summaryCache.set(cacheKey, summary);
+    if (summaryCache.size > 20) summaryCache.delete(summaryCache.keys().next().value as string);
+  }
+  return { ...params, history: withSummary(summary, plan.recent) };
+}
+
+export async function streamFromModel(rawParams: StreamParams): Promise<StreamResult> {
+  // Bez potrzeby streszczania nie dokładamy żadnego await — zachowanie (w tym przerwanie przed startem) zostaje bez zmian.
+  const plan = rawParams.noCompact ? null : planCompaction(rawParams.history, contextWindowFor(rawParams.model), rawParams.systemPrompt);
+  const params = plan ? await compactHistory(rawParams, plan) : rawParams;
   const { model, history, systemPrompt, keys, signal, onChunk } = params;
   const start = performance.now();
   const apiKey = model.provider === "ollama" ? "" : keys[model.provider] ?? "";

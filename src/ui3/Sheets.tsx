@@ -1,3 +1,4 @@
+import { loadCompareStats } from "../utils/compareStats";
 import { useMemo, useState } from "react";
 import { Trash2, X } from "lucide-react";
 import { formatUsdPln } from "../utils/cost";
@@ -56,6 +57,7 @@ export function MemorySheet({ onClose }: { onClose: () => void }) {
 /** Koszty: dziś i w tym miesiącu, według modeli. Liczone z odpowiedzi zapisanych w tej przeglądarce. */
 export function UsageSheet({ usage, onClose }: { usage: UsageLedger; onClose: () => void }) {
   const log = useMemo(loadUsageLog, []);
+  const wins = useMemo(loadCompareStats, []);
   const today = useMemo(() => summarizeLog(log, startOfToday()), [log]);
   const month = useMemo(() => summarizeLog(log, startOfMonth()), [log]);
   const ledger = usage[monthKey()];
@@ -83,6 +85,24 @@ export function UsageSheet({ usage, onClose }: { usage: UsageLedger; onClose: ()
             ))}
           </tbody>
         </table>
+      )}
+      {wins.length > 0 && (
+        <>
+          <h4 className="k-sheet-sub">Porównania: czyje odpowiedzi wybierasz</h4>
+          <table className="k-usage">
+            <thead><tr><th>Model</th><th>Porównań</th><th>Wybrano</th><th>Skuteczność</th></tr></thead>
+            <tbody>
+              {wins.map((w) => (
+                <tr key={w.model}>
+                  <td>{w.model}</td>
+                  <td>{w.shown}</td>
+                  <td>{w.wins}</td>
+                  <td>{Math.round((w.wins / w.shown) * 100)}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
       <p className="k-faint k-sheet-note">Kwoty to szacunek z cenników modeli (kurs ok. 4 zł/USD). Odpowiedzi bez danych o tokenach nie są wyceniane.</p>
     </Frame>

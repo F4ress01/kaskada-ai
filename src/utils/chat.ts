@@ -142,3 +142,9 @@ export function matchSnippet(thread: ChatThread, q: string, radius = 36): string
   }
   return "";
 }
+
+/** Długie rozmowy: ostatnie `count` wiadomości + liczba ukrytych starszych. */
+export function windowMessages<T>(messages: T[], count: number): { shown: T[]; hidden: number } {
+  const hidden = Math.max(0, messages.length - count);
+  return { shown: hidden > 0 ? messages.slice(hidden) : messages, hidden };
+}

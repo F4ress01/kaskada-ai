@@ -29,7 +29,7 @@ export function Composer({ app }: { app: AppController }) {
     githubConnected, githubAutoApprove, setGithubAutoApprove,
     selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen,
     setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile,
-    addRepoFileAttachment, setGithubModalOpen, handleFilesAdded, handlePaste, handleDrop, sendText, handleKeyDown,
+    addRepoFileAttachment, setGithubModalOpen, generateImageMessage, handleFilesAdded, handlePaste, handleDrop, sendText, handleKeyDown,
     handleNewChat, handleExportMarkdown, showToast,
   } = app;
 
@@ -78,6 +78,7 @@ export function Composer({ app }: { app: AppController }) {
         })();
       },
     },
+    { name: "obraz", hint: "Wygeneruj obraz (OpenAI): /obraz opis", run: (arg) => { if (arg.trim()) void generateImageMessage(arg); else setAttachmentNotice("Użyj: /obraz opis obrazu"); } },
     { name: "eksport", hint: "Eksportuj rozmowę (.md)", run: () => void handleExportMarkdown() },
     {
       name: "szablon",
@@ -114,7 +115,7 @@ export function Composer({ app }: { app: AppController }) {
   const slashItems = slashMatch && !slashHidden ? commands.filter((c) => c.name.startsWith(slashMatch[1].toLowerCase())) : [];
   useEffect(() => { setSlashIndex(0); setSlashHidden(false); }, [prompt.startsWith("/") ? prompt : ""]);
 
-  const NEEDS_ARG = ["pr", "szablon", "usuńszablon"];
+  const NEEDS_ARG = ["obraz", "pr", "szablon", "usuńszablon"];
   const pickSlash = (c: SlashCommand, viaTab: boolean) => {
     if (NEEDS_ARG.includes(c.name) || (c.name === "pamiętaj" && viaTab)) { setPrompt(`/${c.name} `); textareaRef.current?.focus(); return; }
     if (c.run("") !== "keep") setPrompt("");

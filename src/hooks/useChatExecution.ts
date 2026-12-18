@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type Dispatch, type FormEvent, type Keyboa
 import { composeSystemPrompt } from "../utils/context";
 import { pushVariant } from "../utils/versions";
 import { formatToolResults, MAX_TOOL_ROUNDS, parseToolCalls, runTool } from "../utils/tools";
+import { recordComparisonPick } from "../utils/compareStats";
+import { generateImage } from "../services/imageGen";
 import { extractCodeBlocks, isAgentMode, MAX_AGENT_TEST_ROUNDS } from "../utils/agent";
 import { formatTestReport, isTestCode, runTestsInSandbox, type TestRunReport } from "../services/testRunner";
 import type { GitHubAutoActionState } from "../components/RepoFileContext";
@@ -1310,6 +1312,9 @@ Zasady:
     );
     const targetMsg = activeThread.messages.find((m) => m.id === msgId);
     const entry = targetMsg?.comparisons?.find((c) => c.id === entryId);
+    if (entry && targetMsg?.comparisons) {
+      recordComparisonPick(msgId, targetMsg.comparisons.filter((c) => !c.error).map((c) => c.modelName), entry.modelName);
+    }
     if (entry) {
       setSelectedModelId(entry.modelId);
       setSwitchMode("manual");
@@ -1334,6 +1339,53 @@ Zasady:
     });
   };
 
+  /** Komenda /obraz: generuje obraz (OpenAI) i dodaje go do rozmowy jako odpowiedź asystenta. */
+  const generateImageMessage = async (rawPrompt: string) => {
+    const text = rawPrompt.trim();
+    if (isBusy || !text) return;
+    const apiKey = keysRef.current.openai;
+    if (!apiKey) {
+      setAttachmentNotice("Generowanie obrazów wymaga klucza OpenAI.");
+      openAccountSettings("keys");
+      return;
+    }
+    const targetThreadId = activeThreadId ?? makeId();
+    const userMsg: ChatMessage = { id: makeId(), kind: "user", content: `/obraz ${text}` };
+    const assistantId = makeId();
+    const startedAt = Date.now();
+    setNowTick(startedAt);
+    const placeholder: ChatMessage = { id: assistantId, kind: "assistant", content: "", streaming: true, streamingModelName: "Obraz (OpenAI)", streamingProvider: "openai", streamingStartedAt: startedAt };
+    if (!activeThreadId) {
+      const title = `Obraz: ${text}`.slice(0, 42);
+      setThreads((prev) => [{ id: targetThreadId, title, groupId: "", updatedAt: Date.now(), messagesLoaded: true, messages: [userMsg, placeholder] }, ...prev]);
+      setActiveThreadId(targetThreadId);
+    } else {
+      updateThreadMessages(targetThreadId, (prev) => [...prev, userMsg, placeholder]);
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsBusy(true);
+    try {
+      const img = await generateImage(apiKey, text, controller.signal);
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? { ...m, streaming: false, content: `Obraz wygenerowany (${img.model}).`, attachments: [{ id: makeId(), name: `${text.slice(0, 40)}.jpg`, mimeType: "image/jpeg", kind: "image" as const, size: img.dataUrl.length, dataUrl: img.dataUrl }] }
+            : m
+        )
+      );
+    } catch (err) {
+      const aborted = controller.signal.aborted;
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) => (m.id === assistantId ? { ...m, streaming: false, content: aborted ? "Przerwano." : err instanceof Error ? err.message : "Nie udało się wygenerować obrazu." } : m))
+      );
+    } finally {
+      abortRef.current = null;
+      setIsBusy(false);
+      window.setTimeout(() => syncThreadAfterTurn(targetThreadId), 50);
+    }
+  };
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     void sendText(prompt);
@@ -1356,6 +1408,7 @@ Zasady:
     handleRetryWithModel,
     handleSaveEditedPrompt,
     handleSelectCompareWinner,
+    generateImageMessage,
     handleToggleCompareModel,
     handleSubmit,
     handleKeyDown,

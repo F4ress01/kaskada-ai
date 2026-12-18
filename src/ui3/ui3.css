@@ -390,3 +390,4 @@ button.k-file-name { cursor: pointer; }
 .k-lock-error { color: #f28b82; font-size: 13px; }
 :root[data-theme="light"] .k-lock-error { color: #b91c1c; }
 .k-lock-forgot { background: none; border: none; color: var(--text-muted); font-size: 12.5px; cursor: pointer; text-decoration: underline; padding: 4px; }
+.k-ctx.is-warn { color: var(--k-paid); }

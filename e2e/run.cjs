@@ -99,6 +99,51 @@ const scenarios = {
     assert.equal(await p.getByRole("button", { name: "Popraw błędy CI" }).count(), 1);
     await c.close();
   },
+  // Automatyczne streszczanie: przy bliskim limicie okna starsze wiadomości zastępuje streszczenie.
+  async compaction(b, base) {
+    const c = await newContext(b); const bodies = [];
+    await c.route("**/*", (r) => {
+      const u = new URL(r.request().url());
+      if (u.hostname === "localhost") return r.continue();
+      if (u.host !== "api.openai.com") return r.abort();
+      if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+      const body = r.request().postData() || ""; bodies.push(body);
+      r.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream" }, body: sse(/Streść tę rozmowę/.test(body) ? "Streszczenie: duży tekst o X" : "Odpowiedź") });
+    });
+    const p = await c.newPage(); await p.goto(base);
+    const big = "Zażółć gęślą jaźń. ".repeat(21000);
+    for (const t of [big, "ok", "trzecie pytanie"]) {
+      await p.evaluate((v) => { const el = document.querySelector("textarea"); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set; set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); }, t);
+      await p.focus("textarea");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction((k) => document.querySelectorAll(".k-prose").length >= k && !document.querySelector(".k-prose.is-streaming"), [big, "ok", "trzecie pytanie"].indexOf(t) + 1, { timeout: 40000 });
+      await p.waitForTimeout(600);
+    }
+    const last = bodies.filter((x) => !/Streść tę rozmowę/.test(x)).pop();
+    assert.ok(bodies.some((x) => /Streść tę rozmowę/.test(x)), "wykonano streszczenie");
+    assert.ok(/STRESZCZENIE WCZEŚNIEJSZEJ/.test(last), "streszczenie w ostatnim żądaniu");
+    assert.ok(!last.includes("Zażółć gęślą"), "duży tekst nie jest wysyłany ponownie");
+    await c.close();
+  },
+  // Własne komendy: zapis /szablon, rozwinięcie /nazwa z argumentem, usunięcie.
+  async templates(b, base) {
+    const c = await newContext(b);
+    await c.route("**/*", (r) => (new URL(r.request().url()).hostname === "localhost" ? r.continue() : r.abort()));
+    const p = await c.newPage(); await p.goto(base);
+    await p.fill("textarea", "/szablon tłumacz Przetłumacz na angielski: {{tekst}}"); await p.keyboard.press("Enter");
+    await p.waitForTimeout(300);
+    assert.equal(await p.inputValue("textarea"), "", "pole wyczyszczone po zapisie");
+    await p.fill("textarea", "/tłum"); await p.waitForTimeout(200);
+    assert.equal(await p.locator(".k-slash-item").count(), 1, "komenda w menu");
+    await p.keyboard.press("Enter"); await p.waitForTimeout(200);
+    assert.match(await p.inputValue("textarea"), /^Przetłumacz na angielski:/);
+    await p.fill("textarea", "/tłumacz dzień dobry"); await p.keyboard.press("Enter"); await p.waitForTimeout(200);
+    assert.equal(await p.inputValue("textarea"), "Przetłumacz na angielski: dzień dobry");
+    await p.fill("textarea", "/usuńszablon tłumacz"); await p.keyboard.press("Enter"); await p.waitForTimeout(200);
+    await p.fill("textarea", "/tłum"); await p.waitForTimeout(200);
+    assert.equal(await p.locator(".k-slash-item").count(), 0, "komenda usunięta");
+    await c.close();
+  },
   // Ochrona hasłem: włączenie w ustawieniach, ekran blokady po odświeżeniu, złe i dobre hasło.
   async lock(b, base) {
     const c = await newContext(b);

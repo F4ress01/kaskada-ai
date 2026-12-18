@@ -3,6 +3,7 @@ import { ArrowUp, Bot, Brain, Globe, FileText, Github, Mic, Paperclip, Plus, Sca
 import type { AppController } from "../hooks/useAppController";
 import { fetchPullRequestDiff, getFileContent, getStoredGitHubToken, parsePullRequestRef } from "../services/githubService";
 import { formatBytes } from "../utils/attachments";
+import { COMPACT_AT, contextWindowFor } from "../utils/contextWindow";
 import { estimateThreadContextTokens, formatContextTokensLabel } from "../utils/chat";
 import { saveActiveGithubRepo, saveSystemPrompt } from "../utils/storage";
 import { BrokenBadge, FreeBadge, PaidBadge } from "./Bits";
@@ -10,6 +11,7 @@ import { ModelPicker } from "./ModelPicker";
 import { useDismiss } from "./useDismiss";
 import { openModelPicker, openSheet } from "./bus";
 import { addMemory } from "../utils/memory";
+import { expandTemplate, loadTemplates, removeTemplate, saveTemplate } from "../utils/templates";
 import { isAgentMode, setAgentMode } from "../utils/agent";
 import { isWebSearchOn, providerSupportsWebSearch, setWebSearchOn } from "../utils/webSearch";
 import { canDictate, startDictation, type Dictation } from "../utils/speech";
@@ -32,7 +34,13 @@ export function Composer({ app }: { app: AppController }) {
   } = app;
 
   // ---- Polecenia „/” ----
-  interface SlashCommand { name: string; hint: string; run: (arg: string) => void }
+  const [templates, setTemplates] = useState(loadTemplates);
+  useEffect(() => {
+    const on = () => setTemplates(loadTemplates());
+    window.addEventListener("kaskada:extras-changed", on);
+    return () => window.removeEventListener("kaskada:extras-changed", on);
+  }, []);
+  interface SlashCommand { name: string; hint: string; run: (arg: string) => void | "keep" }
   const commands: SlashCommand[] = [
     { name: "nowa", hint: "Nowa rozmowa", run: () => handleNewChat() },
     { name: "model", hint: "Wybierz model", run: () => openModelPicker() },
@@ -71,21 +79,57 @@ export function Composer({ app }: { app: AppController }) {
       },
     },
     { name: "eksport", hint: "Eksportuj rozmowę (.md)", run: () => void handleExportMarkdown() },
+    {
+      name: "szablon",
+      hint: "Zapisz komendę: /szablon nazwa treść ({{tekst}} = argument)",
+      run: (arg) => {
+        const m = /^(\S+)\s+([\s\S]+)$/.exec(arg.trim());
+        const err = m ? saveTemplate(m[1], m[2]) : "Użyj: /szablon nazwa treść szablonu";
+        if (err) { setAttachmentNotice(err); return "keep"; }
+        setTemplates(loadTemplates());
+        showToast(`Zapisano komendę /${m![1].toLowerCase()}`, "success");
+      },
+    },
+    {
+      name: "usuńszablon",
+      hint: "Usuń własną komendę: /usuńszablon nazwa",
+      run: (arg) => {
+        if (removeTemplate(arg)) { setTemplates(loadTemplates()); showToast("Usunięto komendę", "success"); }
+        else setAttachmentNotice("Nie ma takiej własnej komendy.");
+      },
+    },
+    ...templates.map<SlashCommand>((t) => ({
+      name: t.name,
+      hint: t.text.replace(/\s+/g, " ").slice(0, 48),
+      run: (arg) => {
+        setPrompt(expandTemplate(t.text, arg));
+        window.setTimeout(() => textareaRef.current?.focus(), 0);
+        return "keep";
+      },
+    })),
   ];
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashHidden, setSlashHidden] = useState(false);
-  const slashMatch = /^\/([\p{L}]*)$/u.exec(prompt);
+  const slashMatch = /^\/([\p{L}\p{N}_-]*)$/u.exec(prompt);
   const slashItems = slashMatch && !slashHidden ? commands.filter((c) => c.name.startsWith(slashMatch[1].toLowerCase())) : [];
   useEffect(() => { setSlashIndex(0); setSlashHidden(false); }, [prompt.startsWith("/") ? prompt : ""]);
 
+  const NEEDS_ARG = ["pr", "szablon", "usuńszablon"];
+  const pickSlash = (c: SlashCommand, viaTab: boolean) => {
+    if (NEEDS_ARG.includes(c.name) || (c.name === "pamiętaj" && viaTab)) { setPrompt(`/${c.name} `); textareaRef.current?.focus(); return; }
+    if (c.run("") !== "keep") setPrompt("");
+  };
+
   const runCommandText = (text: string): boolean => {
-    const m = /^\/([\p{L}]+)(?:\s+([\s\S]*))?$/u.exec(text.trim());
+    const m = /^\/([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(text.trim());
     if (!m) return false;
     const cmd = commands.find((c) => c.name === m[1].toLowerCase());
     if (!cmd) return false;
-    cmd.run(m[2] ?? "");
-    setPrompt("");
-    if (textareaRef.current) textareaRef.current.style.height = "auto";
+    const keep = cmd.run(m[2] ?? "") === "keep";
+    if (!keep) {
+      setPrompt("");
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+    }
     return true;
   };
 
@@ -352,7 +396,7 @@ export function Composer({ app }: { app: AppController }) {
                 role="option"
                 aria-selected={i === slashIndex}
                 className={`k-slash-item ${i === slashIndex ? "is-active" : ""}`}
-                onMouseDown={(e) => { e.preventDefault(); if (c.name === "pr") { setPrompt("/pr "); textareaRef.current?.focus(); return; } c.run(""); setPrompt(""); }}
+                onMouseDown={(e) => { e.preventDefault(); pickSlash(c, false); }}
               >
                 <code>/{c.name}</code>
                 <small>{c.hint}</small>
@@ -374,10 +418,7 @@ export function Composer({ app }: { app: AppController }) {
               if (e.key === "Escape") { e.preventDefault(); setSlashHidden(true); return; }
               if (e.key === "Enter" || e.key === "Tab") {
                 e.preventDefault();
-                const c = slashItems[slashIndex];
-                if (c.name === "pr" || (c.name === "pamiętaj" && e.key === "Tab")) { setPrompt(`/${c.name} `); return; }
-                c.run("");
-                setPrompt("");
+                pickSlash(slashItems[slashIndex], e.key === "Tab");
                 return;
               }
             }
@@ -499,7 +540,15 @@ export function Composer({ app }: { app: AppController }) {
           </div>
 
           <div className="k-spacer" />
-          {contextTokens > 8000 && <span className="k-ctx">{formatContextTokensLabel(contextTokens)}</span>}
+          {contextTokens > 8000 && (() => {
+            const win = contextWindowFor(currentModel);
+            const ratio = contextTokens / win;
+            return (
+              <span className={`k-ctx ${ratio >= COMPACT_AT ? "is-warn" : ""}`} title={ratio >= COMPACT_AT ? "Starsza część rozmowy zostanie automatycznie streszczona przy wysyłaniu" : `Okno kontekstu modelu: ok. ${Math.round(win / 1000)} tys. tok`}>
+                {formatContextTokensLabel(contextTokens)}{ratio >= 0.5 ? ` · ${Math.min(100, Math.round(ratio * 100))}%` : ""}
+              </span>
+            );
+          })()}
           {canDictate() && (
             <button type="button" className={`k-icon-btn k-mic ${dictating ? "is-on" : ""}`} aria-label={dictating ? "Zakończ dyktowanie" : "Dyktuj"} title={dictating ? "Zakończ dyktowanie" : "Dyktuj"} aria-pressed={dictating} onClick={toggleDictation}>
               <Mic size={17} />

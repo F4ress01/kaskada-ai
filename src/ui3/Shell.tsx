@@ -1,3 +1,5 @@
+import { createSharedDoc, deleteSharedDoc } from "../services/firebaseSync";
+import { buildSharePayload, forgetShare, loadShares, newShareId, rememberShare, shareUrl } from "../utils/share";
 import { getParent } from "../utils/branches";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Download, GitBranch, KeyRound, Menu } from "lucide-react";
@@ -23,13 +25,52 @@ const STARTERS = [
 function Header({ app }: { app: AppController }) {
   const {
     setSidebarOpen, activeThread, messages, renamingState, setRenamingState, renameDraft, setRenameDraft,
-    startRenameThread, commitRenameThread, handleExportMarkdown, threads, handleSelectThread,
+    startRenameThread, commitRenameThread, handleExportMarkdown, threads, handleSelectThread, user, showToast,
   } = app;
   const parentId = activeThread ? getParent(activeThread.id) : undefined;
   const parentThread = parentId ? threads.find((t) => t.id === parentId) : undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, menuOpen, () => setMenuOpen(false));
+  const shareId = activeThread ? loadShares()[activeThread.id] : undefined;
+  const [, setShareTick] = useState(0);
+  const copyLink = async (id: string) => {
+    const url = shareUrl(id, window.location.origin, window.location.pathname);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Skopiowano link do rozmowy", "success");
+    } catch {
+      window.prompt("Skopiuj link:", url);
+    }
+  };
+  const shareLink = async () => {
+    if (!activeThread) return;
+    if (shareId) { await copyLink(shareId); return; }
+    if (!user || !user.emailVerified) { showToast("Aby udostępniać linki, zaloguj się na zweryfikowane konto.", "warn"); return; }
+    const built = buildSharePayload(activeThread.title, messages);
+    if ("error" in built) { showToast(built.error, "warn"); return; }
+    if (!window.confirm(`Każdy, kto ma link, zobaczy treść tej rozmowy (${built.count} wiadomości, bez załączników). Możesz w każdej chwili zatrzymać udostępnianie. Kontynuować?`)) return;
+    try {
+      const id = newShareId();
+      await createSharedDoc(user.uid, id, activeThread.title, built.json);
+      rememberShare(activeThread.id, id);
+      setShareTick((n) => n + 1);
+      await copyLink(id);
+    } catch {
+      showToast("Nie udało się udostępnić rozmowy (sprawdź połączenie i reguły Firestore).", "warn");
+    }
+  };
+  const stopSharing = async () => {
+    if (!activeThread || !shareId) return;
+    try {
+      await deleteSharedDoc(shareId);
+      forgetShare(activeThread.id);
+      setShareTick((n) => n + 1);
+      showToast("Link przestał działać", "success");
+    } catch {
+      showToast("Nie udało się zatrzymać udostępniania.", "warn");
+    }
+  };
   const renaming = activeThread && renamingState?.threadId === activeThread.id && renamingState.source === "topbar";
 
   return (
@@ -76,6 +117,11 @@ function Header({ app }: { app: AppController }) {
               <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); void handleExportMarkdown(); }}>Markdown (.md)</button>
               <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); exportJson(activeThread, messages); }}>JSON (.json)</button>
               <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); exportHtml(activeThread, messages); }}>Strona HTML do udostępnienia</button>
+              <div className="k-menu-sep" />
+              <button type="button" className="k-menu-item" onClick={() => { setMenuOpen(false); void shareLink(); }}>
+                {shareId ? "Skopiuj link do rozmowy" : "Udostępnij linkiem (tylko do odczytu)"}
+              </button>
+              {shareId && <button type="button" className="k-menu-item is-danger" onClick={() => { setMenuOpen(false); void stopSharing(); }}>Zatrzymaj udostępnianie</button>}
             </div>
           )}
         </div>

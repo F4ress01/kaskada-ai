@@ -163,6 +163,16 @@ const scenarios = {
     assert.ok(/\[NARZĘDZIA\]/.test(bodies[0]), "opis narzędzi w prompcie");
     await c.close();
   },
+  // Adres #/s/<id>: widok tylko do odczytu zamiast aplikacji (tu: rozmowy nie da się pobrać, więc komunikat).
+  async shared(b, base) {
+    const c = await newContext(b);
+    await c.route("**/*", (r) => (new URL(r.request().url()).hostname === "localhost" ? r.continue() : r.abort()));
+    const p = await c.newPage();
+    await p.goto(base + "#/s/abcdefghijklmnopqrstuvwx");
+    await p.getByText(/nie istnieje albo przestała/).waitFor({ timeout: 20000 });
+    assert.equal(await p.locator(".k-shell").count(), 0, "aplikacja nie jest ładowana");
+    await c.close();
+  },
   // Wysuwane menu zawsze mieszczą się w oknie (lub się przewijają).
   async menus(b, base) {
     for (const [w, h] of [[1280, 800], [1280, 380], [360, 460], [360, 740], [800, 300], [320, 568]]) {

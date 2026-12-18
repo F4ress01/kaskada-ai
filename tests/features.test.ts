@@ -211,3 +211,18 @@ test("import pojedynczej rozmowy: rozpoznanie, kolizja id i czyszczenie danych",
   assert.equal(clearLocalData(store as unknown as Storage, false), 1);
   assert.deepEqual(Object.keys(store).filter((x) => x !== "removeItem").sort(), ["cascade_ts_api_keys_v2", "inne"]);
 });
+
+import { evaluateExpression, parseToolCalls, runTool } from "../src/utils/tools";
+test("narzędzia: parsowanie bloków, kalkulator bez eval i błędy", async () => {
+  const calls = parseToolCalls('tekst\n```tool\n{"name":"calc","expression":"2+2"}\n```\n```tool\nzły json\n```');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "calc");
+  assert.equal(evaluateExpression("(12,5*4)/3"), 50 / 3);
+  assert.equal(evaluateExpression("2^3^2"), 512);
+  assert.equal(evaluateExpression("-3+10%4"), -1);
+  assert.throws(() => evaluateExpression("process.exit()"));
+  assert.throws(() => evaluateExpression("1/0"));
+  assert.match(await runTool({ name: "calc", args: { expression: "0.1+0.2" } }), /= 0\.3$/);
+  assert.match(await runTool({ name: "nieistnieje", args: {} }), /nieznane/);
+  assert.match(await runTool({ name: "now", args: {} }, undefined, new Date("2026-12-18T10:00:00Z")), /2026/);
+});

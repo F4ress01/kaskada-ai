@@ -159,3 +159,12 @@ test("parseDuckDuckGo czyta streszczenie i powiązane tematy", () => {
   assert.deepEqual(r.map((x) => x.url), ["https://a", "https://b", "https://c"]);
   assert.deepEqual(parseDuckDuckGo(null), []);
 });
+
+import { orderWithBranches } from "../src/utils/branches";
+test("orderWithBranches ustawia gałęzie pod rodzicem i nie gubi rozmów przy cyklu", () => {
+  const t = (id: string) => ({ id });
+  const rows = orderWithBranches([t("b1"), t("a"), t("b2"), t("c")], { b1: "a", b2: "a" });
+  assert.deepEqual(rows.map((r) => `${r.thread.id}:${r.depth}`), ["a:0", "b1:1", "b2:1", "c:0"]);
+  const cyc = orderWithBranches([t("x"), t("y")], { x: "y", y: "x" });
+  assert.equal(cyc.length, 2);
+});

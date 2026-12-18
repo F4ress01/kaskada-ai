@@ -144,6 +144,25 @@ const scenarios = {
     assert.equal(await p.locator(".k-slash-item").count(), 0, "komenda usunięta");
     await c.close();
   },
+  // /obraz: generowanie obrazu (mock OpenAI) -> miniatura w odpowiedzi.
+  async image(b, base) {
+    const c = await newContext(b); let req = null;
+    const png = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGO4o6FBFcQwatCoQaMGjRo0atCoQQNvEADnQaMfLH9TNwAAAABJRU5ErkJggg==";
+    await c.route("**/*", (r) => {
+      const u = new URL(r.request().url());
+      if (u.hostname === "localhost") return r.continue();
+      if (u.host !== "api.openai.com") return r.abort();
+      if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+      req = JSON.parse(r.request().postData() || "{}");
+      r.fulfill({ status: 200, headers: { ...CORS, "content-type": "application/json" }, body: JSON.stringify({ data: [{ b64_json: png }] }) });
+    });
+    const p = await c.newPage(); await p.goto(base);
+    await p.fill("textarea", "/obraz czerwony kwadrat"); await p.keyboard.press("Enter");
+    await p.locator(".k-gen-img img").waitFor({ timeout: 15000 });
+    assert.equal(req.prompt, "czerwony kwadrat");
+    assert.match(await p.locator(".k-gen-img img").getAttribute("src"), /^data:image\//);
+    await c.close();
+  },
   // Wysuwane menu zawsze mieszczą się w oknie (lub się przewijają).
   async menus(b, base) {
     for (const [w, h] of [[1280, 800], [1280, 380], [360, 460], [360, 740], [800, 300], [320, 568]]) {

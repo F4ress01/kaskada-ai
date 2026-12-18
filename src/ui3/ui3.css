@@ -380,3 +380,5 @@ button.k-file-name { cursor: pointer; }
 :root[data-ui="new"][data-theme="light"] .k-ci-failure { color: #b91c1c; }
 
 .k-thread-row.is-branch { border-left: 1px solid var(--border); border-top-left-radius: 0; border-bottom-left-radius: 0; }
+
+.k-ctx.is-warn { color: var(--k-paid); }

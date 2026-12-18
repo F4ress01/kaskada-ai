@@ -168,3 +168,32 @@ test("orderWithBranches ustawia gałęzie pod rodzicem i nie gubi rozmów przy c
   const cyc = orderWithBranches([t("x"), t("y")], { x: "y", y: "x" });
   assert.equal(cyc.length, 2);
 });
+
+import { applyPick } from "../src/utils/compareStats";
+test("applyPick: shown liczone raz, zmiana decyzji przenosi wygraną", () => {
+  const store: Record<string, { shown: number; wins: number }> = {};
+  const picks: Record<string, string> = {};
+  applyPick(store, picks, "m1", ["A", "B"], "A");
+  applyPick(store, picks, "m1", ["A", "B"], "B");
+  applyPick(store, picks, "m1", ["A", "B"], "B");
+  assert.deepEqual(store, { A: { shown: 1, wins: 0 }, B: { shown: 1, wins: 1 } });
+  applyPick(store, picks, "m2", ["A", "B"], "A");
+  assert.deepEqual(store, { A: { shown: 2, wins: 1 }, B: { shown: 2, wins: 1 } });
+});
+import { extractImageB64, describeImageError } from "../src/services/imageGen";
+test("imageGen: odczyt b64 i komunikaty błędów", () => {
+  assert.equal(extractImageB64({ data: [{ b64_json: "x".repeat(200) }] })?.length, 200);
+  assert.equal(extractImageB64({ data: [] }), null);
+  assert.match(describeImageError(400, "content_policy_violation"), /polityka/);
+  assert.match(describeImageError(401, ""), /odrzucony/);
+});
+
+import { windowMessages } from "../src/utils/chat";
+test("windowMessages zwraca ostatnie wiadomości i liczbę ukrytych", () => {
+  const list = Array.from({ length: 100 }, (_, i) => i);
+  const w = windowMessages(list, 60);
+  assert.equal(w.shown.length, 60);
+  assert.equal(w.shown[0], 40);
+  assert.equal(w.hidden, 40);
+  assert.equal(windowMessages([1, 2], 60).hidden, 0);
+});

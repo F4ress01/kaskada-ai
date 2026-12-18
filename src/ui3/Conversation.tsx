@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { windowMessages } from "../utils/chat";
 import { ArrowDown, Check, GitBranch, ChevronLeft, ChevronRight, Copy, Pencil, RefreshCw, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { getProviderTone, ProviderLogo } from "../components/ProviderLogo";
@@ -24,6 +25,8 @@ function Elapsed({ since, now, label }: { since?: number; now: number; label: st
     </div>
   );
 }
+
+const PAGE = 60;
 
 export function Conversation({ app }: { app: AppController }) {
   const {
@@ -69,6 +72,11 @@ export function Conversation({ app }: { app: AppController }) {
   };
   useEffect(onScroll, [messages.length, activeThreadId]);
 
+  // Długie rozmowy: renderujemy ostatnie PAGE wiadomości, starsze doczytujemy na żądanie.
+  const [visibleCount, setVisibleCount] = useState(PAGE);
+  useEffect(() => setVisibleCount(PAGE), [activeThreadId]);
+  const { shown: shownMessages, hidden: hiddenCount } = windowMessages(messages, visibleCount);
+
   const byName = (name?: string): ModelConfig | undefined => models.find((m) => m.name === name);
   const byId = (id?: string): ModelConfig | undefined => models.find((m) => m.id === id);
 
@@ -107,7 +115,12 @@ export function Conversation({ app }: { app: AppController }) {
   return (
     <div className="k-scroll" ref={chatScrollRef} onScroll={onScroll}>
       <div className={`k-thread ${compareMode ? "is-wide" : ""}`}>
-        {messages.map((msg) => {
+        {hiddenCount > 0 && (
+          <button type="button" className="k-btn k-older" onClick={() => setVisibleCount((n) => n + PAGE)}>
+            Pokaż starsze wiadomości ({hiddenCount})
+          </button>
+        )}
+        {shownMessages.map((msg) => {
           if (msg.kind === "system-switch" || msg.kind === "system-error") {
             return (
               <div key={msg.id} className={`k-notice ${msg.kind === "system-error" ? "is-error" : ""}`} role={msg.kind === "system-error" ? "alert" : "status"}>
@@ -236,6 +249,11 @@ export function Conversation({ app }: { app: AppController }) {
                     <MarkdownContent content={msg.content} messageId={msg.id} onOpenArtifact={(a) => setActiveArtifact(a)} onOpenGithubModal={() => setGithubModalOpen(true)} />
                   </div>
                 )}
+                {msg.attachments?.filter((a) => a.kind === "image" && a.dataUrl).map((a) => (
+                  <button key={a.id} type="button" className="k-gen-img" onClick={() => setLightbox({ src: a.dataUrl!, alt: a.name })} aria-label={`Powiększ: ${a.name}`}>
+                    <img src={a.dataUrl} alt={a.name} />
+                  </button>
+                ))}
                 {msg.streaming && msg.content && <Elapsed since={msg.streamingStartedAt} now={nowTick} label={waitName} />}
                 {msg.meta && !msg.streaming && (
                   <footer className="k-foot">

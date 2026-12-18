@@ -380,3 +380,10 @@ button.k-file-name { cursor: pointer; }
 :root[data-ui="new"][data-theme="light"] .k-ci-failure { color: #b91c1c; }
 
 .k-thread-row.is-branch { border-left: 1px solid var(--border); border-top-left-radius: 0; border-bottom-left-radius: 0; }
+
+.k-gen-img { display: block; margin-top: 8px; padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: none; cursor: zoom-in; }
+.k-gen-img img { display: block; max-width: min(100%, 420px); height: auto; }
+
+.k-sheet-sub { margin: 18px 0 8px; font-size: 13px; font-weight: 600; color: var(--text); }
+
+.k-older { align-self: center; margin: 4px auto 12px; }

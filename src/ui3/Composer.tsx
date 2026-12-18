@@ -27,7 +27,7 @@ export function Composer({ app }: { app: AppController }) {
     githubConnected, githubAutoApprove, setGithubAutoApprove,
     selectedGithubRepo, setSelectedGithubRepo, repoFilesList, setRepoFilesList, repoFilesPickerOpen,
     setRepoFilesPickerOpen, repoFilesFilter, setRepoFilesFilter, loadingRepoFile, setLoadingRepoFile,
-    addRepoFileAttachment, setGithubModalOpen, handleFilesAdded, handlePaste, handleDrop, sendText, handleKeyDown,
+    addRepoFileAttachment, setGithubModalOpen, generateImageMessage, handleFilesAdded, handlePaste, handleDrop, sendText, handleKeyDown,
     handleNewChat, handleExportMarkdown, showToast,
   } = app;
 
@@ -70,6 +70,7 @@ export function Composer({ app }: { app: AppController }) {
         })();
       },
     },
+    { name: "obraz", hint: "Wygeneruj obraz (OpenAI): /obraz opis", run: (arg) => { if (arg.trim()) void generateImageMessage(arg); else setAttachmentNotice("Użyj: /obraz opis obrazu"); } },
     { name: "eksport", hint: "Eksportuj rozmowę (.md)", run: () => void handleExportMarkdown() },
   ];
   const [slashIndex, setSlashIndex] = useState(0);
@@ -352,7 +353,7 @@ export function Composer({ app }: { app: AppController }) {
                 role="option"
                 aria-selected={i === slashIndex}
                 className={`k-slash-item ${i === slashIndex ? "is-active" : ""}`}
-                onMouseDown={(e) => { e.preventDefault(); if (c.name === "pr") { setPrompt("/pr "); textareaRef.current?.focus(); return; } c.run(""); setPrompt(""); }}
+                onMouseDown={(e) => { e.preventDefault(); if (c.name === "pr" || c.name === "obraz") { setPrompt(`/${c.name} `); textareaRef.current?.focus(); return; } c.run(""); setPrompt(""); }}
               >
                 <code>/{c.name}</code>
                 <small>{c.hint}</small>
@@ -375,7 +376,7 @@ export function Composer({ app }: { app: AppController }) {
               if (e.key === "Enter" || e.key === "Tab") {
                 e.preventDefault();
                 const c = slashItems[slashIndex];
-                if (c.name === "pr" || (c.name === "pamiętaj" && e.key === "Tab")) { setPrompt(`/${c.name} `); return; }
+                if (c.name === "pr" || c.name === "obraz" || (c.name === "pamiętaj" && e.key === "Tab")) { setPrompt(`/${c.name} `); return; }
                 c.run("");
                 setPrompt("");
                 return;

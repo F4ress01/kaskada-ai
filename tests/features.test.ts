@@ -212,6 +212,43 @@ test("import pojedynczej rozmowy: rozpoznanie, kolizja id i czyszczenie danych",
   assert.deepEqual(Object.keys(store).filter((x) => x !== "removeItem").sort(), ["cascade_ts_api_keys_v2", "inne"]);
 });
 
+import { evaluateExpression, parseToolCalls, runTool } from "../src/utils/tools";
+test("narzędzia: parsowanie bloków, kalkulator bez eval i błędy", async () => {
+  const calls = parseToolCalls('tekst\n```tool\n{"name":"calc","expression":"2+2"}\n```\n```tool\nzły json\n```');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "calc");
+  assert.equal(evaluateExpression("(12,5*4)/3"), 50 / 3);
+  assert.equal(evaluateExpression("2^3^2"), 512);
+  assert.equal(evaluateExpression("-3+10%4"), -1);
+  assert.throws(() => evaluateExpression("process.exit()"));
+  assert.throws(() => evaluateExpression("1/0"));
+  assert.match(await runTool({ name: "calc", args: { expression: "0.1+0.2" } }), /= 0\.3$/);
+  assert.match(await runTool({ name: "nieistnieje", args: {} }), /nieznane/);
+  assert.match(await runTool({ name: "now", args: {} }, undefined, new Date("2026-12-18T10:00:00Z")), /2026/);
+});
+
+import { buildSharePayload, newShareId, parseShareHash, parseSharePayload, shareUrl } from "../src/utils/share";
+test("udostępnianie: payload bez załączników, limit rozmiaru, id i adres", () => {
+  const msgs = [
+    { id: "1", kind: "user" as const, content: "Cześć", attachments: [{ id: "a", name: "x.png", mimeType: "image/png", kind: "image" as const, size: 1, dataUrl: "data:..." }] },
+    { id: "2", kind: "assistant" as const, content: "Hej", meta: { modelName: "GPT" } as never },
+    { id: "3", kind: "system-error" as const, content: "błąd" },
+  ];
+  const built = buildSharePayload("Tytuł", msgs as never, 5);
+  assert.ok("json" in built);
+  const parsed = parseSharePayload((built as { json: string }).json)!;
+  assert.equal(parsed.messages.length, 2);
+  assert.ok(!(built as { json: string }).json.includes("data:"));
+  assert.ok("error" in buildSharePayload("x", [] as never));
+  assert.ok("error" in buildSharePayload("x", [{ id: "1", kind: "user", content: "a".repeat(700_000) }] as never));
+  const id = newShareId();
+  assert.match(id, /^[A-Za-z0-9_-]{24}$/);
+  assert.equal(parseShareHash(`#/s/${id}`), id);
+  assert.equal(parseShareHash("#/s/krotkie"), null);
+  assert.equal(shareUrl(id, "https://x.github.io", "/kaskada-ai/"), `https://x.github.io/kaskada-ai/#/s/${id}`);
+  assert.equal(parseSharePayload("nie json"), null);
+});
+
 import { applyPick } from "../src/utils/compareStats";
 test("applyPick: shown liczone raz, zmiana decyzji przenosi wygraną", () => {
   const store: Record<string, { shown: number; wins: number }> = {};

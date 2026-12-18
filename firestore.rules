@@ -145,6 +145,23 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidShareId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9_\\-]{20,64}$');
+    }
+
+    function isValidShared(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'payload', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'payload', 'createdAt']) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.title is string &&
+        data.title.size() <= 200 &&
+        data.payload is string &&
+        data.payload.size() >= 1 &&
+        data.payload.size() <= 700000 &&
+        data.createdAt is timestamp;
+    }
+
     function isValidChatThread(data, userId) {
       return data.keys().hasAll([
           'ownerId', 'title', 'groupId', 'clientUpdatedAt', 'createdAt', 'updatedAt'
@@ -248,6 +265,18 @@ service cloud.firestore {
         (!('selectedCompareId' in data) || (data.selectedCompareId is string && data.selectedCompareId.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    // Udostępnione rozmowy (tylko do odczytu): odczyt po nieodgadywalnym id, bez listowania; tworzyć i usuwać może tylko właściciel.
+    match /shared/{shareId} {
+      allow get: if isValidShareId(shareId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidShareId(shareId) &&
+        isValidShared(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && existing().ownerId == request.auth.uid;
     }
 
     match /users/{userId} {

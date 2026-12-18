@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type MutableRefObject, type SetStateAction } from "react";
 import { composeSystemPrompt } from "../utils/context";
 import { pushVariant } from "../utils/versions";
+import { formatToolResults, MAX_TOOL_ROUNDS, parseToolCalls, runTool } from "../utils/tools";
 import { recordComparisonPick } from "../utils/compareStats";
 import { generateImage } from "../services/imageGen";
 import { extractCodeBlocks, isAgentMode, MAX_AGENT_TEST_ROUNDS } from "../utils/agent";
@@ -703,6 +704,56 @@ Zasady:
               threadId,
               assistantMsgId: nextAssistantMsgId,
               historyForApi: nextHistory,
+              forcedModelId,
+              forcedSwitchMode,
+              removedMessageIds,
+              autoRound: autoRound + 1,
+              existingController: controller,
+            });
+          }
+        }
+      }
+
+      // Tryb agenta: narzędzia wywołane przez model (web_search, calc, now) — wykonujemy i odsyłamy wyniki.
+      if (
+        !continuedByGithub &&
+        !controller.signal.aborted &&
+        !turnWasAborted &&
+        turnSucceededReply &&
+        isAgentMode() &&
+        autoRound < MAX_TOOL_ROUNDS
+      ) {
+        const toolCalls = parseToolCalls(turnSucceededReply);
+        if (toolCalls.length > 0) {
+          const results = [];
+          for (const call of toolCalls) results.push({ call, output: await runTool(call, controller.signal) });
+          if (!controller.signal.aborted) {
+            const followUpContent = formatToolResults(results);
+            const nextAssistantMsgId = makeId();
+            const nextStartedAt = Date.now();
+            setNowTick(nextStartedAt);
+            updateThreadMessages(threadId, (prev) => [
+              ...prev,
+              { id: makeId(), kind: "user", content: followUpContent },
+              {
+                id: nextAssistantMsgId,
+                kind: "assistant",
+                content: "",
+                streaming: true,
+                streamingModelName: turnSucceededModelName,
+                streamingProvider: turnSucceededProvider,
+                streamingStartedAt: nextStartedAt,
+              },
+            ]);
+            continuedByGithub = true;
+            await executeSingleResponse({
+              threadId,
+              assistantMsgId: nextAssistantMsgId,
+              historyForApi: [
+                ...historyForApi,
+                { role: "assistant", content: turnSucceededReply },
+                { role: "user", content: followUpContent },
+              ],
               forcedModelId,
               forcedSwitchMode,
               removedMessageIds,

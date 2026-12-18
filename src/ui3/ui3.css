@@ -388,3 +388,11 @@ button.k-file-name { cursor: pointer; }
 
 .k-older { align-self: center; margin: 4px auto 12px; }
 .k-ctx.is-warn { color: var(--k-paid); }
+
+/* ---------- Widok udostępnionej rozmowy ---------- */
+.k-shared { max-width: 760px; margin: 0 auto; padding: 16px 16px 64px; background: var(--bg); color: var(--text); min-height: 100dvh; font-family: "Plus Jakarta Sans", system-ui, sans-serif; }
+.k-shared header { display: flex; justify-content: space-between; align-items: center; padding: 8px 0 16px; border-bottom: 1px solid var(--border); }
+.k-shared header a { color: var(--accent); font-size: 14px; }
+.k-shared h1 { font-size: 22px; margin: 20px 0 4px; }
+.k-shared-user { margin: 16px 0 16px auto; max-width: 85%; padding: 10px 14px; border-radius: 14px; background: var(--bg-user); width: fit-content; }
+.k-shared-assistant { margin: 12px 0; }

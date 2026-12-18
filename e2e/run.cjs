@@ -163,6 +163,35 @@ const scenarios = {
     assert.match(await p.locator(".k-gen-img img").getAttribute("src"), /^data:image\//);
     await c.close();
   },
+  // Narzędzia: model prosi o calc, aplikacja wykonuje i odsyła wynik, model kończy odpowiedź.
+  async tools(b, base) {
+    const c = await newContext(b, {}, { kaskada_agent_v1: "1" }); const bodies = []; let n = 0;
+    await c.route("**/*", (r) => {
+      const u = new URL(r.request().url());
+      if (u.hostname === "localhost") return r.continue();
+      if (u.host !== "api.openai.com") return r.abort();
+      if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+      bodies.push(r.request().postData() || ""); n++;
+      const text = n === 1 ? "Policzę to.\n```tool\n{\"name\":\"calc\",\"expression\":\"(12+30)*2\"}\n```" : "Wynik to 84.";
+      r.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream" }, body: sse(text) });
+    });
+    const p = await c.newPage(); await p.goto(base);
+    await p.fill("textarea", "Ile to (12+30)*2?"); await p.keyboard.press("Enter");
+    await p.getByText("Wynik to 84.").first().waitFor({ timeout: 20000 });
+    assert.ok(/WYNIKI NARZĘDZI/.test(bodies[1]) && /= 84/.test(bodies[1]), "wynik narzędzia odesłany modelowi");
+    assert.ok(/\[NARZĘDZIA\]/.test(bodies[0]), "opis narzędzi w prompcie");
+    await c.close();
+  },
+  // Adres #/s/<id>: widok tylko do odczytu zamiast aplikacji (tu: rozmowy nie da się pobrać, więc komunikat).
+  async shared(b, base) {
+    const c = await newContext(b);
+    await c.route("**/*", (r) => (new URL(r.request().url()).hostname === "localhost" ? r.continue() : r.abort()));
+    const p = await c.newPage();
+    await p.goto(base + "#/s/abcdefghijklmnopqrstuvwx");
+    await p.getByText(/nie istnieje albo przestała/).waitFor({ timeout: 20000 });
+    assert.equal(await p.locator(".k-shell").count(), 0, "aplikacja nie jest ładowana");
+    await c.close();
+  },
   // Wysuwane menu zawsze mieszczą się w oknie (lub się przewijają).
   async menus(b, base) {
     for (const [w, h] of [[1280, 800], [1280, 380], [360, 460], [360, 740], [800, 300], [320, 568]]) {

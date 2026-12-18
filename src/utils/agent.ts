@@ -22,8 +22,12 @@ export function setAgentMode(on: boolean): void {
   }
 }
 
+import { TOOLS_PROMPT } from "./tools";
+
 export const AGENT_PROMPT = `[TRYB AGENTA]
-Pracuj iteracyjnie jak inżynier: gdy piszesz lub zmieniasz kod, dołącz testy w osobnym bloku kodu (describe/it/test + expect albo assert) — aplikacja uruchomi je sama i odeśle Ci wynik. Gdy testy nie przechodzą, popraw kod i pokaż pełną poprawioną wersję razem z testami. Nie pytaj o pozwolenie na kolejny krok; pytaj tylko, gdy brakuje informacji potrzebnych do decyzji.`;
+Pracuj iteracyjnie jak inżynier: gdy piszesz lub zmieniasz kod, dołącz testy w osobnym bloku kodu (describe/it/test + expect albo assert) — aplikacja uruchomi je sama i odeśle Ci wynik. Gdy testy nie przechodzą, popraw kod i pokaż pełną poprawioną wersję razem z testami. Nie pytaj o pozwolenie na kolejny krok; pytaj tylko, gdy brakuje informacji potrzebnych do decyzji.
+
+${TOOLS_PROMPT}`;
 
 export interface CodeBlock {
   lang: string;

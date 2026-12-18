@@ -910,3 +910,39 @@ export async function saveCloudExtras(uid: string, payloadJson: string, clientUp
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
+
+export interface SharedDoc {
+  title: string;
+  payload: string;
+}
+
+export async function createSharedDoc(uid: string, shareId: string, title: string, payload: string): Promise<void> {
+  const path = `shared/${shareId}`;
+  try {
+    await setDoc(doc(db, "shared", shareId), { ownerId: uid, title: title.slice(0, 200), payload, createdAt: serverTimestamp() });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function loadSharedDoc(shareId: string): Promise<SharedDoc | null> {
+  const path = `shared/${shareId}`;
+  try {
+    const snap = await getDoc(doc(db, "shared", shareId));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return typeof d.payload === "string" ? { title: String(d.title ?? ""), payload: d.payload } : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function deleteSharedDoc(shareId: string): Promise<void> {
+  const path = `shared/${shareId}`;
+  try {
+    await deleteDoc(doc(db, "shared", shareId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}

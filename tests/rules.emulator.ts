@@ -7,6 +7,7 @@ import {
 } from "@firebase/rules-unit-testing";
 import {
   collection,
+  deleteDoc,
   doc,
   documentId,
   getDoc,
@@ -79,6 +80,31 @@ test("właściciel może wykonać zwykłe zapisy aplikacji", async () => {
       )
     )
   );
+});
+
+const SHARE_ID = "abcdefghijklmnopqrstuvwx";
+const SHARED = { ownerId: "user_1", title: "Rozmowa", payload: '{"v":1,"messages":[]}' };
+
+test("shared: weryfikowany właściciel tworzy, każdy czyta po id, nikt nie listuje ani nie edytuje", async () => {
+  const owner = env.authenticatedContext("user_1", { email_verified: true }).firestore();
+  await assertSucceeds(setDoc(doc(owner, "shared", SHARE_ID), { ...SHARED, createdAt: serverTimestamp() }));
+  const anon = env.unauthenticatedContext().firestore();
+  await assertSucceeds(getDoc(doc(anon, "shared", SHARE_ID)));
+  await assertFails(getDocs(collection(anon, "shared")));
+  await assertFails(updateDoc(doc(owner, "shared", SHARE_ID), { title: "Inna" }));
+  await assertFails(getDoc(doc(anon, "shared", "krotkie")));
+});
+
+test("shared: obcy ani niezweryfikowany użytkownik nie tworzy ani nie usuwa cudzych", async () => {
+  const unverified = env.authenticatedContext("user_1", { email_verified: false }).firestore();
+  await assertFails(setDoc(doc(unverified, "shared", SHARE_ID), { ...SHARED, createdAt: serverTimestamp() }));
+  const other = env.authenticatedContext("user_2", { email_verified: true }).firestore();
+  await assertFails(setDoc(doc(other, "shared", SHARE_ID), { ...SHARED, createdAt: serverTimestamp() }));
+  const owner = env.authenticatedContext("user_1", { email_verified: true }).firestore();
+  await assertSucceeds(setDoc(doc(owner, "shared", SHARE_ID), { ...SHARED, createdAt: serverTimestamp() }));
+  await assertFails(deleteDoc(doc(other, "shared", SHARE_ID)));
+  await assertFails(setDoc(doc(owner, "shared", "abcdefghijklmnopqrstuvwy"), { ...SHARED, extra: 1, createdAt: serverTimestamp() }));
+  await assertSucceeds(deleteDoc(doc(owner, "shared", SHARE_ID)));
 });
 
 for (const c of DIRTY_DOZEN_CASES) {

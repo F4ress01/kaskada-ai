@@ -50,6 +50,7 @@ const scenarios = {
     const rows = await p.locator(".k-thread-row").allInnerTexts();
     assert.equal(rows.length, 2, "oryginał + gałąź");
     assert.ok(await p.locator(".k-branch-link").count() === 1, "link do rozmowy źródłowej");
+    assert.equal(await p.locator(".k-thread-row.is-branch").count(), 1, "gałąź wcięta pod rodzicem");
     await p.click(".k-plus button");
     await p.waitForTimeout(200);
     assert.ok(await p.locator(".k-plus-menu [role=menuitem]").count() >= 5, "role menuitem");

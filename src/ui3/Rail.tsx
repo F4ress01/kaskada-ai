@@ -1,4 +1,4 @@
-import { loadBranches } from "../utils/branches";
+import { loadBranches, orderWithBranches } from "../utils/branches";
 import { useEffect, useRef, useState } from "react";
 import { Folder, GitBranch, Github, MoreHorizontal, Settings2, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { AppController } from "../hooks/useAppController";
@@ -125,10 +125,10 @@ export function Rail({ app }: { app: AppController }) {
           buckets.map((b) => (
             <div key={b.label}>
               <div className="k-group-label">{b.label}</div>
-              {b.threads.map((t) => {
+              {orderWithBranches(b.threads, branches).map(({ thread: t, depth }) => {
                 const renaming = renamingState?.threadId === t.id && renamingState.source === "sidebar";
                 return (
-                  <div key={t.id} className={`k-thread-row ${t.id === activeThreadId ? "is-active" : ""}`}>
+                  <div key={t.id} className={`k-thread-row ${t.id === activeThreadId ? "is-active" : ""} ${depth ? "is-branch" : ""}`} style={depth ? { marginLeft: depth * 12 } : undefined}>
                     {renaming ? (
                       <input
                         autoFocus

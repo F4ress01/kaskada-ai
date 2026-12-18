@@ -1,52 +1,7 @@
 /*
- * Kaskada — interfejs (ui3). Tokeny kolorów nadpisują index.css pod html[data-ui="new"].
+ * Kaskada — interfejs (ui3). Tokeny kolorów (palety ciemna i jasna) są w index.css.
  * Poprzednie wersje UI: gałęzie git backup/ui-v1 (oryginał) i backup/ui-v2-overlay.
  */
-
-:root[data-ui="new"],
-:root[data-ui="new"][data-theme="dark"] {
-  --bg: #0d0e10;
-  --bg-sidebar: #111215;
-  --bg-elevated: #17191d;
-  --bg-input: #17191d;
-  --bg-user: #1f2227;
-  --bg-hover: #1c1f24;
-  --surface-subtle: rgba(255, 255, 255, 0.045);
-  --surface-subtle-hover: rgba(255, 255, 255, 0.085);
-  --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text: #e9eaec;
-  --text-muted: #9ba0a8;
-  --accent: #4fd1c5;
-  --accent-hover: #7be0d6;
-  --k-accent-ink: #062521;
-  --k-paid: #f0b44c;
-  --k-paid-bg: rgba(240, 180, 76, 0.13);
-  --k-free: #7bd89a;
-  --shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
-}
-
-:root[data-ui="new"][data-theme="light"] {
-  --bg: #fbfaf8;
-  --bg-sidebar: #f3f1ed;
-  --bg-elevated: #ffffff;
-  --bg-input: #ffffff;
-  --bg-user: #ecebe6;
-  --bg-hover: #e9e7e1;
-  --surface-subtle: rgba(20, 20, 20, 0.04);
-  --surface-subtle-hover: rgba(20, 20, 20, 0.08);
-  --border: rgba(20, 20, 20, 0.09);
-  --border-strong: rgba(20, 20, 20, 0.17);
-  --text: #18191b;
-  --text-muted: #5f636a;
-  --accent: #0f766e;
-  --accent-hover: #0b5f58;
-  --k-accent-ink: #ffffff;
-  --k-paid: #9a5b00;
-  --k-paid-bg: rgba(217, 119, 6, 0.12);
-  --k-free: #17803d;
-  --shadow: 0 14px 36px rgba(30, 30, 30, 0.13);
-}
 
 /* ---------- Szkielet ---------- */
 .k-shell {
@@ -423,3 +378,5 @@ button.k-file-name { cursor: pointer; }
 .k-ci-success { color: var(--k-free, #17803d); }
 .k-ci-failure { color: #f28b82; }
 :root[data-ui="new"][data-theme="light"] .k-ci-failure { color: #b91c1c; }
+
+.k-thread-row.is-branch { border-left: 1px solid var(--border); border-top-left-radius: 0; border-bottom-left-radius: 0; }

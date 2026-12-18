@@ -1,3 +1,4 @@
+import { recordError } from "../utils/errorLog";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 interface ErrorBoundaryProps {
@@ -24,6 +25,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error("Application ErrorBoundary:", error, errorInfo);
+    recordError("error", error);
   }
 
   render() {

@@ -206,6 +206,18 @@ export function base64UrlToBytes(str: string): Uint8Array {
 }
 
 let fallbackDeviceKey: Uint8Array | null = null;
+/** Klucz odblokowany hasłem (tryb ochrony hasłem) — trzymany tylko w pamięci karty. */
+let sessionMasterKey: Uint8Array | null = null;
+export const WRAPPED_KEY_STORAGE_NAME = "kaskada_dk_wrapped_v1";
+
+export function setSessionMasterKey(key: Uint8Array | null): void {
+  sessionMasterKey = key;
+}
+
+/** Bieżący klucz urządzenia (surowe bajty) — do opakowania hasłem. */
+export function exportDeviceMasterKey(storage?: Storage | null): Uint8Array {
+  return getDeviceMasterKey(storage);
+}
 
 function resolveStorage(explicit?: Storage | null): Storage | null {
   if (explicit !== undefined) return explicit;
@@ -213,6 +225,7 @@ function resolveStorage(explicit?: Storage | null): Storage | null {
 }
 
 function getDeviceMasterKey(storage?: Storage | null): Uint8Array {
+  if (sessionMasterKey) return sessionMasterKey;
   const target = resolveStorage(storage);
   if (target) {
     try {
@@ -220,6 +233,11 @@ function getDeviceMasterKey(storage?: Storage | null): Uint8Array {
       if (existing) {
         const decoded = base64UrlToBytes(existing);
         if (decoded.length === 32) return decoded;
+      }
+      // Tryb ochrony hasłem: klucz jest tylko w postaci opakowanej — nie tworzymy nowego (dane byłyby nieodczytywalne).
+      if (target.getItem(WRAPPED_KEY_STORAGE_NAME)) {
+        if (!fallbackDeviceKey) fallbackDeviceKey = randomBytes(32);
+        return fallbackDeviceKey;
       }
       const generated = randomBytes(32);
       target.setItem(DEVICE_KEY_STORAGE, bytesToBase64Url(generated));

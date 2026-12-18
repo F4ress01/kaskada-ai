@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { clearErrors, formatErrorReport, loadErrors } from "../utils/errorLog";
+import { disablePassword, enablePassword, isPasswordProtected, validatePassphrase } from "../utils/lock";
 import { addImportedThread, clearLocalData, parseThreadExport } from "../utils/dataTools";
 import { loadThreads, saveThreads } from "../utils/storage";
 import { makeId } from "../utils/chat";
@@ -273,6 +275,38 @@ export function AccountSettingsModal({
       window.location.reload();
     } catch (err) {
       setBackupNotice(err instanceof Error ? err.message : "Nie udało się wczytać kopii.");
+    }
+  };
+
+  const [locked, setLocked] = useState(() => isPasswordProtected());
+  const [lockPass, setLockPass] = useState("");
+  const [lockNotice, setLockNotice] = useState("");
+  const [errorCount, setErrorCount] = useState(() => loadErrors().length);
+  const [errorNotice, setErrorNotice] = useState("");
+  const handleEnableLock = async () => {
+    const problem = validatePassphrase(lockPass);
+    if (problem) { setLockNotice(problem); return; }
+    try {
+      await enablePassword(lockPass);
+      setLocked(true);
+      setLockPass("");
+      setLockNotice("Włączono. Po odświeżeniu strony poprosimy o hasło. Zapomnianego hasła nie da się odzyskać.");
+    } catch (err) {
+      setLockNotice(err instanceof Error ? err.message : "Nie udało się włączyć ochrony.");
+    }
+  };
+  const handleDisableLock = () => {
+    if (!window.confirm("Wyłączyć ochronę hasłem? Klucz szyfrowania wróci do jawnego zapisu w tej przeglądarce.")) return;
+    disablePassword();
+    setLocked(false);
+    setLockNotice("Wyłączono ochronę hasłem.");
+  };
+  const handleCopyErrors = async () => {
+    try {
+      await navigator.clipboard.writeText(formatErrorReport(loadErrors(), navigator.userAgent));
+      setErrorNotice("Skopiowano raport (bez kluczy API).");
+    } catch {
+      setErrorNotice("Nie udało się skopiować — pozwól na dostęp do schowka.");
     }
   };
 
@@ -1035,6 +1069,50 @@ export function AccountSettingsModal({
                   >
                     <span>Wyczyść</span>
                   </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section">
+              <strong>Ochrona hasłem</strong>
+              <div className="settings-row-sub">
+                {locked
+                  ? "Dane lokalne (klucze API, rozmowy) są zaszyfrowane kluczem z Twojego hasła — po odświeżeniu strony trzeba je podać."
+                  : "Opcjonalnie zablokuj dane w tej przeglądarce hasłem. Bez niego klucz szyfrowania leży obok danych i chroni głównie przed przypadkowym podejrzeniem."}
+              </div>
+              {locked ? (
+                <div style={{ marginTop: 8 }}>
+                  <button type="button" className="btn btn-sm" onClick={handleDisableLock}><span>Wyłącz ochronę hasłem</span></button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <input
+                    type="password"
+                    className="input"
+                    autoComplete="new-password"
+                    placeholder="Nowe hasło (min. 8 znaków)"
+                    aria-label="Nowe hasło"
+                    value={lockPass}
+                    onChange={(e) => setLockPass(e.target.value)}
+                  />
+                  <button type="button" className="btn btn-sm" disabled={!lockPass} onClick={() => void handleEnableLock()}><span>Włącz</span></button>
+                </div>
+              )}
+              {lockNotice && <div className="settings-row-sub" role="status">{lockNotice}</div>}
+            </div>
+
+            <div className="settings-section">
+              <div className="settings-row-between">
+                <div>
+                  <strong>Raport błędów</strong>
+                  <div className="settings-row-sub">
+                    Aplikacja zapisuje lokalnie ostatnie błędy (nic nie jest wysyłane). Skopiuj je, gdy zgłaszasz problem. {errorCount > 0 ? `Zapisane: ${errorCount}.` : "Brak błędów."}
+                  </div>
+                  {errorNotice && <div className="settings-row-sub" role="status">{errorNotice}</div>}
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="button" className="btn btn-sm" onClick={() => void handleCopyErrors()}><span>Kopiuj</span></button>
+                  <button type="button" className="btn btn-sm" disabled={errorCount === 0} onClick={() => { clearErrors(); setErrorCount(0); setErrorNotice(""); }}><span>Wyczyść</span></button>
                 </div>
               </div>
             </div>

@@ -99,6 +99,53 @@ const scenarios = {
     assert.equal(await p.getByRole("button", { name: "Popraw błędy CI" }).count(), 1);
     await c.close();
   },
+  // Ochrona hasłem: włączenie w ustawieniach, ekran blokady po odświeżeniu, złe i dobre hasło.
+  async lock(b, base) {
+    const c = await newContext(b);
+    await c.route("**/*", (r) => (new URL(r.request().url()).hostname === "localhost" ? r.continue() : r.abort()));
+    const p = await c.newPage(); await p.goto(base);
+    await p.click(".k-account"); await p.waitForTimeout(300);
+    await p.fill("input[aria-label='Nowe hasło']", "tajne-haslo-1"); await p.getByRole("button", { name: "Włącz" }).click();
+    await p.getByText("Włączono").waitFor({ timeout: 8000 });
+    assert.equal(await p.evaluate(() => localStorage.getItem("kaskada_dk_v1")), null, "jawny klucz usunięty");
+    await p.reload(); await p.waitForTimeout(500);
+    assert.equal(await p.locator(".k-lock").count(), 1, "ekran blokady");
+    assert.equal(await p.locator(".k-shell").count(), 0, "aplikacja niezaładowana");
+    await p.fill("input[aria-label='Hasło']", "zle-haslo-xyz"); await p.keyboard.press("Enter");
+    await p.getByText("Nieprawidłowe hasło").waitFor({ timeout: 8000 });
+    await p.fill("input[aria-label='Hasło']", "tajne-haslo-1"); await p.keyboard.press("Enter");
+    await p.locator(".k-shell").waitFor({ timeout: 8000 });
+    await c.close();
+  },
+  // Testy wizualne: brak poziomego przewijania i kontrast tekstu (WCAG AA) w obu motywach i na dwóch rozmiarach; zrzuty do e2e/shots.
+  async visual(b, base) {
+    const fs = require("node:fs"), path = require("node:path");
+    const shots = path.join(__dirname, "shots"); fs.mkdirSync(shots, { recursive: true });
+    const luminance = ([r, g, b2]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b2); };
+    for (const theme of ["dark", "light"]) for (const [w, h, name] of [[1280, 800, "desktop"], [390, 844, "mobile"]]) {
+      const c = await newContext(b, { viewport: { width: w, height: h } }, { cascade_theme_v1: theme });
+      await c.route("**/*", (r) => (new URL(r.request().url()).hostname === "localhost" ? r.continue() : r.abort()));
+      const p = await c.newPage(); await p.goto(base); await p.waitForTimeout(700);
+      await p.screenshot({ path: path.join(shots, `${name}-${theme}.png`) });
+      const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 1, `${name}/${theme}: poziome przewijanie (+${overflow}px)`);
+      const bad = await p.evaluate((sels) => {
+        const parse = (s) => { const m = s.match(/[\d.]+/g).map(Number); return { rgb: m.slice(0, 3), a: m.length > 3 ? m[3] : 1 }; };
+        const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+        const bg = (el) => { let cur = el; while (cur) { const c = parse(getComputedStyle(cur).backgroundColor); if (c.a > 0.9) return c.rgb; cur = cur.parentElement; } return [255, 255, 255]; };
+        const out = [];
+        for (const sel of sels) {
+          const el = document.querySelector(sel); if (!el || !el.offsetParent) { out.push(sel + " (brak elementu)"); continue; }
+          const fg = parse(getComputedStyle(el).color); const L1 = lum(fg.rgb), L2 = lum(bg(el));
+          const ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
+          if (ratio < 4.5) out.push(sel + " " + ratio.toFixed(2));
+        }
+        return out;
+      }, [".k-empty", "h1", ".k-chip-name", ".k-new", "input[aria-label=\"Szukaj w rozmowach\"]", ".k-starter", ".k-sub", "textarea.k-input"]);
+      assert.deepEqual(bad, [], `${name}/${theme}: za niski kontrast ${JSON.stringify(bad)}`);
+      await c.close();
+    }
+  },
   // Wysuwane menu zawsze mieszczą się w oknie (lub się przewijają).
   async menus(b, base) {
     for (const [w, h] of [[1280, 800], [1280, 380], [360, 460], [360, 740], [800, 300], [320, 568]]) {
